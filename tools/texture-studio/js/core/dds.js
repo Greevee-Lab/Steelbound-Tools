@@ -116,8 +116,7 @@
     let fmt = null, off = 128;
     if (pf & 4) {
       if (fourcc === 'DXT1') fmt = 'BC1';
-      else if (fourcc === 'DXT3') fmt = 'BC3';
-      else if (fourcc === 'DXT2') fmt = 'BC2';
+      else if (fourcc === 'DXT3' || fourcc === 'DXT2') fmt = 'BC2'; // explicit 4-bit alpha, as the client loads it
       else if (fourcc === 'DXT5' || fourcc === 'DXT4') fmt = 'BC3';
       else if (fourcc === 'DX10') {
         if (u8.length < 148) throw new Error('truncated DX10 header');

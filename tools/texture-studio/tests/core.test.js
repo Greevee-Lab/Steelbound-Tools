@@ -194,3 +194,32 @@ test('dump index parsing', () => {
   const f = D.entriesFromFiles(['00000000000000ee.png', 'other.txt'], new Map([['00000000000000ee', { w: 4, h: 4 }]]));
   assert.equal(f.length, 1);
 });
+
+test('dump index header: game, client version, format version', () => {
+  // dump format 2 (Steelbound 0.7.1+): header names the game; strings escaped
+  const v2 = '{\n"format":"sb-remaster-dump","version":2,"format_version":2,\n' +
+    '"game":"loc","game_name":"Line of Contact","client":"Steelbound","client_version":"0.7.1",\n"textures":[\n' +
+    '{"hash":"00000000000000aa","w":8,"h":8,"src":"a\\\\b \\"q\\" \\u00e4","category":"cockpit"}\n]\n}\n';
+  assert.deepEqual(D.parseIndexMeta(v2), { game: 'loc', clientVersion: '0.7.1', formatVersion: 2 });
+  assert.equal(D.parseIndex(v2)[0].src, 'a\\b "q" \u00e4');
+  // old dumps: no header -> game from the folder
+  assert.deepEqual(D.parseIndexMeta('{"format":"sb-remaster-dump","version":1,"textures":[]}'), { game: null, clientVersion: '', formatVersion: 1 });
+  assert.equal(D.parseIndexMeta('{"version":1,"game":"line-of-contact","textures":[]}').game, 'loc');
+  assert.equal(D.parseIndexMeta('{"game":"steel-battalion","textures":[]}').game, 'sb');
+  assert.equal(D.parseIndexMeta('{"game":"other","textures":[]}').game, null);
+  // broken file: header still read from the first lines
+  assert.equal(D.parseIndexMeta('{\n"format":"sb-remaster-dump","version":2,\n"game":"sb","client_version":"dev",\n"textures":[\n{"hash":').game, 'sb');
+});
+
+test('dds: DXT3/DXT2 are BC2 like the client loads them', () => {
+  const hdr = (fcc) => {
+    const u = new Uint8Array(128 + 16);
+    u.set(ascii('DDS '), 0); u[4] = 124; u[8] = 7; u[9] = 0x10; u[12] = 4; u[16] = 4; u[80] = 4;
+    u.set(ascii(fcc), 84);
+    return u;
+  };
+  assert.equal(DDS.parseDDS(hdr('DXT3')).fmt, 'BC2');
+  assert.equal(DDS.parseDDS(hdr('DXT2')).fmt, 'BC2');
+  assert.equal(DDS.parseDDS(hdr('DXT5')).fmt, 'BC3');
+  assert.equal(DDS.decodeDDSLevel0(hdr('DXT3')).w, 4);
+});

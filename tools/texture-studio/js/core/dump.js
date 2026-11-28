@@ -45,13 +45,44 @@
     };
   }
 
+  function parseJsonTolerant(text) {
+    try { return JSON.parse(text); } catch (e) {
+      try { return JSON.parse(text.replace(/\\(?!["\\/bfnrtu])/g, '\\\\')); } catch (e2) { return null; }
+    }
+  }
+
+  // Game key from the dump header: Steelbound writes "game":"sb"|"loc" since
+  // dump format 2; some older dumps say "line-of-contact". null = not stated.
+  const GAME_ALIASES = { sb: 'sb', 'steel-battalion': 'sb', loc: 'loc', 'line-of-contact': 'loc' };
+  function normGame(v) { return typeof v === 'string' ? (GAME_ALIASES[v.toLowerCase()] || null) : null; }
+
+  // Header of index.json: {game, clientVersion, formatVersion}. Works with old
+  // dumps (no header fields) and, from the first lines only, with files that
+  // are not valid JSON.
+  function parseIndexMeta(text) {
+    let d = parseJsonTolerant(text);
+    if (!d || Array.isArray(d) || typeof d !== 'object') {
+      d = {};
+      const head = String(text).slice(0, 2048);
+      const g = /"game"\s*:\s*"([a-z-]{1,32})"/i.exec(head);
+      if (g) d.game = g[1];
+      const cv = /"client_version"\s*:\s*"([0-9A-Za-z.+-]{1,32})"/.exec(head);
+      if (cv) d.client_version = cv[1];
+      const fv = /"format_version"\s*:\s*(\d+)/.exec(head) || /"version"\s*:\s*(\d+)/.exec(head);
+      if (fv) d.format_version = Number(fv[1]);
+    }
+    const fv = Number.isFinite(d.format_version) ? d.format_version : (Number.isFinite(d.version) ? d.version : 1);
+    return {
+      game: normGame(d.game),
+      clientVersion: typeof d.client_version === 'string' ? d.client_version : '',
+      formatVersion: fv,
+    };
+  }
+
   // index.json text -> entries. Tolerant: unescaped backslashes are repaired,
   // and as a last resort each line is parsed on its own (one texture per line).
   function parseIndex(text) {
-    let d = null;
-    try { d = JSON.parse(text); } catch (e) {
-      try { d = JSON.parse(text.replace(/\\(?!["\\/bfnrtu])/g, '\\\\')); } catch (e2) { d = null; }
-    }
+    const d = parseJsonTolerant(text);
     let list = [];
     if (d && Array.isArray(d.textures)) list = d.textures;
     else if (Array.isArray(d)) list = d;
@@ -99,7 +130,7 @@
   // Where to look for dumps below the picked folder.
   const CANDIDATE_DIRS = ['', 'dump', 'loc/dump', 'remaster/dump', 'remaster/loc/dump'];
 
-  const api = { HASH_RE, DUMP_CATEGORIES, CATEGORY_LABEL, normEntry, parseIndex, entriesFromFiles, guessGame, CANDIDATE_DIRS };
+  const api = { HASH_RE, DUMP_CATEGORIES, CATEGORY_LABEL, normEntry, parseIndex, parseIndexMeta, normGame, entriesFromFiles, guessGame, CANDIDATE_DIRS };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else { globalThis.SBTS = globalThis.SBTS || {}; globalThis.SBTS.dump = api; }
 })();

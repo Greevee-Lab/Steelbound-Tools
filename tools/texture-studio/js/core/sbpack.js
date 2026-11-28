@@ -276,7 +276,9 @@
         if (!fn.toLowerCase().endsWith('.dds')) continue;
         let di;
         try { di = DDS.parseDDS(data); } catch (ex) { out.push(F('red', 'V5', 'dds_bad_header', vtag + ' ' + ex.message)); continue; }
-        if (vv.fmt !== di.fmt) out.push(F('red', 'V5', 'fmt_mismatch', vtag + ' manifest=' + vv.fmt + ' dds=' + di.fmt));
+        // Older tools wrote BC3 for DXT3 files; the client loads by the header (BC2), so this is a hint only.
+        if (vv.fmt === 'BC3' && (di.fourcc === 'DXT3' || di.fourcc === 'DXT2')) out.push(F('yellow', 'V5', 'fmt_dxt3_bc3', vtag + ' manifest=BC3 dds=DXT3(BC2)'));
+        else if (vv.fmt !== di.fmt) out.push(F('red', 'V5', 'fmt_mismatch', vtag + ' manifest=' + vv.fmt + ' dds=' + di.fmt));
         if (vv.w !== di.w || vv.h !== di.h) out.push(F('red', 'V5', 'size_mismatch', vtag + ' manifest=' + vv.w + 'x' + vv.h + ' dds=' + di.w + 'x' + di.h));
         if (vv.mips !== di.mips) out.push(F('yellow', 'V8', 'mips_mismatch', vtag + ' manifest=' + vv.mips + ' dds=' + di.mips));
         else if (di.mips < 1 || di.mips > DDS.fullChain(di.w, di.h)) out.push(F('yellow', 'V8', 'mips_implausible', vtag + ' mips=' + di.mips));

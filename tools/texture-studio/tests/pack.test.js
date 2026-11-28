@@ -212,6 +212,28 @@ test('validation finds each broken rule', async () => {
   assert.deepEqual(await chk(blobOf(new Uint8Array([1, 2, 3]))), ['V1:not_zip']);
 });
 
+test('DXT3 files: BC2 green, BC3 from older tools yellow (client loads by header)', async () => {
+  assert.ok(GOOD);
+  // entries[2] (hud) is a BC3 (DXT5) variant; turn its DDS into DXT3 and fix the checksum
+  const asDxt3 = async (fmt) => {
+    let file = null, sha = null;
+    const zr = await new Z.ZipReader(GOOD).open();
+    const m0 = JSON.parse(B.fromUtf8(await zr.read('manifest.json')));
+    file = m0.entries[2].variants.x2.file;
+    const patched = await rebuild(GOOD, (n, d, e) => {
+      if (n !== file) return { data: d, method: e.method };
+      const c = new Uint8Array(d); c.set([0x44, 0x58, 0x54, 0x33], 84); sha = B.sha256Js(c); return { data: c, method: 0 };
+    });
+    return editManifest(patched, (m) => { m.entries[2].variants.x2.fmt = fmt; m.entries[2].variants.x2.sha256 = sha; });
+  };
+  const g = await P.validatePack(await asDxt3('BC2'), { game: 'sb' });
+  assert.deepEqual(reasons(g), []);
+  const y = await P.validatePack(await asDxt3('BC3'), { game: 'sb' });
+  assert.deepEqual(reasons(y), ['V5:fmt_dxt3_bc3']);
+  assert.equal(y.verdict, 'yellow');
+  assert.ok(reasons(await P.validatePack(await asDxt3('BC1'), { game: 'sb' })).includes('V5:fmt_mismatch'));
+});
+
 test('overlap of several packs', () => {
   const a = { label: 'A', entries: [{ hash: '1'.repeat(16) }, { hash: '2'.repeat(16) }] };
   const b = { label: 'B', entries: [{ hash: '2'.repeat(16) }, { hash: '3'.repeat(16) }] };

@@ -163,11 +163,14 @@
     for (const f of found) {
       let entries = f.indexText != null ? DU.parseIndex(f.indexText) : DU.entriesFromFiles(f.pngs, await pngSizes(f.src, f.pngs));
       if (!entries.length) continue;
-      let g = DU.guessGame(f.rel, pickedName);
+      // The dump header names the game (Steelbound dump format 2); the folder
+      // layout is the fallback for older dumps, asking the player the last one.
+      const meta = f.indexText != null ? DU.parseIndexMeta(f.indexText) : { game: null, clientVersion: '' };
+      let g = meta.game || DU.guessGame(f.rel, pickedName);
       if (!g) g = await askGame();
       for (const u of S.thumbs.values()) URL.revokeObjectURL(u);
       S.thumbs.clear();
-      S.games[g] = { key: g, entries, byHash: new Map(entries.map((e) => [e.hash, e])), src: f.src, where: (pickedName || '') + (f.rel ? '/' + f.rel : '') };
+      S.games[g] = { key: g, entries, byHash: new Map(entries.map((e) => [e.hash, e])), src: f.src, where: (pickedName || '') + (f.rel ? '/' + f.rel : ''), clientVersion: meta.clientVersion || '' };
       S.game = g;
       n++;
     }
@@ -381,7 +384,8 @@
     const withImg = g.entries.filter((e) => hasAny(S.game, e.hash)).length;
     const sel = Array.from(S.sel[S.game]).filter((h) => g.byHash.has(h));
     const ready = sel.filter((h) => hasAny(S.game, h)).length;
-    $('statusText').textContent = GAME_NAME[S.game] + ' – ' + g.entries.length + ' textures from ' + (g.where || 'dump') + ' · ' + withImg + ' with my images';
+    $('statusText').textContent = GAME_NAME[S.game] + ' – ' + g.entries.length + ' textures from ' + (g.where || 'dump') +
+      (g.clientVersion ? ' (Steelbound ' + g.clientVersion + ')' : '') + ' · ' + withImg + ' with my images';
     $('selInfo').textContent = sel.length + ' selected (' + ready + ' ready for the pack)';
     $('stats').textContent = 'Showing ' + S.filtered.length + ' of ' + g.entries.length + '.';
   }

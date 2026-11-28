@@ -17,34 +17,42 @@ game writes, and keeps your images and notes in your browser.
 
 ## Step by step
 
-### 1. Turn on the texture dump in Steelbound
+### 1. Collect the textures in Steelbound
 
-1. Close the game.
-2. Open your `user.cfg`. The launcher shows where it is under
-   **Advanced › Diagnostics › Show**.
-3. Add two lines (pick any empty folder for `remaster_dir`):
+**Steelbound 0.7.1 and newer:** in the launcher, open **Tools › Collect
+textures** (Steel Battalion or Line of Contact), press **Collect next
+session** and start the game. Play the parts you want to change – menus, a
+mission, the cockpit, … – then quit. Collecting turns itself off after that
+session. **Open folder** shows the `texture_dump` folder in your Steelbound
+data folder; pick exactly this folder in step 2.
 
-   ```
-   tex_dump=1
-   remaster_dir=D:/SteelboundTextures
-   ```
-
-4. Start the game and play the parts you want to change – menus, a mission,
-   the cockpit, … Every texture the game uses is written **once** as a PNG,
-   named by its content hash, plus an `index.json` with size, format,
-   transparency and a category guess:
-   - Steel Battalion: `D:/SteelboundTextures/dump/`
-   - Line of Contact: `D:/SteelboundTextures/loc/dump/`
-5. Remove `tex_dump=1` again when you are done. Dumping costs some speed.
+Every texture the game uses is written **once** as a PNG, named by its
+content hash, plus an `index.json` with size, format, transparency, a
+category guess, the game and the Steelbound version:
+- Steel Battalion: `texture_dump/dump/`
+- Line of Contact: `texture_dump/loc/dump/`
 
 Playing more later simply adds the new textures to the same dump.
+
+**Older versions, or by hand:** close the game, open your `user.cfg` (the
+launcher shows where it is under **Advanced › Diagnostics › Show**) and add
+two lines (any empty folder):
+
+```
+tex_dump=1
+tex_dump_dir=D:/SteelboundTextures
+```
+
+Before 0.7.1 use `remaster_dir=` instead of `tex_dump_dir=`. Remove the lines
+again when you are done – dumping costs some speed.
 
 ### 2. Open the dump
 
 1. Open `index.html` from this folder in your browser.
-2. Press **Open dump folder…** and pick the folder you set as
-   `remaster_dir` – the studio finds both games by their folders. You can
-   also pick a `dump` folder directly; then it asks which game it is.
+2. Press **Open dump folder…** and pick the `texture_dump` folder (or the
+   folder you set by hand) – the studio finds both games by their folders.
+   You can also pick a `dump` folder directly; dumps from 0.7.1 name their
+   game, older ones make the studio ask which game it is.
 3. Chrome and Edge remember the folder: next time use **Reopen "…"**.
 
 ### 3. Find textures
@@ -140,6 +148,13 @@ the launcher.
 other tools – against the chosen game and shows which textures are covered by
 a higher pack when you use several packs together.
 
+From Steelbound 0.7.1 the launcher can check a pack from the command line,
+for scripts and other tools (exit code 0 green, 1 yellow, 2 red):
+
+```
+sb_launcher --pack-check my-pack.sbpack --game sb
+```
+
 ## Continue later
 
 Your images stay in this browser (IndexedDB). To continue on another computer
@@ -162,7 +177,7 @@ and thin lines carefully – they are often better redrawn or scaled with
   covers the texture, and the texture detail is 2× or 4×. With detail 2× only
   2× images are used; with 4× the 4× image is used, else the 2× image.
 - *A texture is missing from the dump.* It is only dumped when the game uses
-  it; play that part of the game with `tex_dump=1`.
+  it; collect again and play that part of the game.
 - *The folder dialog does not open.* Some browsers block it for local files;
   the studio then falls back to the classic folder upload dialog.
 
