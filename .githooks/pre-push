@@ -1,0 +1,17 @@
+#!/bin/sh
+# Steelbound-Tools pre-push check: every new commit must pass scripts/check-repo.js
+# (no game data, no binaries, no personal paths, no secrets).
+# Enable once per clone:  git config core.hooksPath .githooks
+zero=0000000000000000000000000000000000000000
+while read local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_sha" = "$zero" ]; then
+    commits=$(git rev-list "$local_sha" --not --remotes)
+  else
+    commits=$(git rev-list "$remote_sha..$local_sha")
+  fi
+  for c in $commits; do
+    node scripts/check-repo.js --ref "$c" || { echo "pre-push: commit $c failed the repository check - push cancelled"; exit 1; }
+  done
+done
+exit 0

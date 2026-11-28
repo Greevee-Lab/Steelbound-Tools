@@ -1,0 +1,233 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Everything runs locally: no network access at all (connect-src 'none'). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Steelbound Texture Studio</title>
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/studio.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><img src="assets/icon.svg" alt="" width="28" height="28"><span>Texture Studio</span><small id="ver"></small></div>
+  <button id="btnOpen" class="primary" title="Pick the folder with your texture dump">Open dump folder…</button>
+  <button id="btnReopen" hidden></button>
+  <input id="dirInput" type="file" webkitdirectory multiple hidden>
+  <nav id="gameTabs" aria-label="Game"></nav>
+  <span class="spacer"></span>
+  <button id="btnBuild" disabled title="Build a .sbpack from your images">Build pack…</button>
+  <button id="btnCheck" title="Validate .sbpack files and see conflicts">Check packs…</button>
+  <details class="menu">
+    <summary>More</summary>
+    <div class="menu-body">
+      <button id="btnLoadPack">Load a pack into the workspace…</button>
+      <input id="loadPackInput" type="file" accept=".sbpack" hidden>
+      <button id="btnNotesExport">Export notes &amp; tags…</button>
+      <button id="btnNotesImport">Import notes &amp; tags…</button>
+      <input id="notesInput" type="file" accept=".json" hidden>
+      <button id="btnClearWork">Remove all my images for this game…</button>
+      <button id="btnHelp">Help</button>
+    </div>
+  </details>
+</header>
+
+<div id="main">
+  <aside id="filters" aria-label="Filters">
+    <label class="field"><span>Search</span><input id="fSearch" type="search" placeholder="hash, tag, note, source"></label>
+    <div class="field"><span>Category</span><div id="fCats" class="checks"></div></div>
+    <label class="field"><span>Size</span><select id="fSize"></select></label>
+    <label class="field"><span>Transparency</span>
+      <select id="fAlpha"><option value="">any</option><option value="none">none</option><option value="1bit">cut-out (0/255)</option><option value="full">soft</option></select></label>
+    <label class="field"><span>Show</span>
+      <select id="fState">
+        <option value="">all textures</option>
+        <option value="done">with my 2×/4× images</option>
+        <option value="todo">without my images</option>
+        <option value="sel">selected for the pack</option>
+        <option value="notes">with notes or tags</option>
+      </select></label>
+    <label class="field"><span>Sort</span>
+      <select id="fSort"><option value="uses">most used first</option><option value="size">largest first</option><option value="hash">hash</option><option value="cat">category</option></select></label>
+    <div class="field row">
+      <button id="btnSelVisible" title="Select all textures in the current view">Select shown</button>
+      <button id="btnSelNone">Clear selection</button>
+    </div>
+    <p id="stats" class="muted"></p>
+    <p class="muted small">Nothing is uploaded. Your images and notes stay in this browser.</p>
+  </aside>
+
+  <section id="gridWrap">
+    <div id="welcome">
+      <h1>Make your own texture packs</h1>
+      <ol>
+        <li>In Steelbound, turn on the texture dump (see <a href="#" id="lnkHelp">Help</a>) and play the parts you want to change.</li>
+        <li><b>Open dump folder…</b> and pick the folder you set as <code>remaster_dir</code> (or its <code>dump</code> folder).</li>
+        <li>Click a texture, add your own 2× / 4× image (PNG) or use <i>Sharp scale</i> as a starting point.</li>
+        <li>Select what goes into the pack (for example only the cockpit) and press <b>Build pack…</b>.</li>
+        <li>Add the <code>.sbpack</code> on the launcher's <b>Packs</b> page.</li>
+      </ol>
+      <p class="muted">The studio contains no game data. It only shows what your own game wrote into the dump folder.</p>
+    </div>
+    <div id="grid" role="list"></div>
+    <div id="sentinel"></div>
+  </section>
+</div>
+<footer id="status"><span id="statusText">No dump loaded.</span><span id="selInfo"></span></footer>
+
+<dialog id="detail">
+  <div class="dhead">
+    <button id="dPrev" title="Previous (←)">‹</button>
+    <div class="dtitle"><code id="dHash"></code> <span id="dMeta" class="muted"></span></div>
+    <label class="inline"><input type="checkbox" id="dSel"> in pack</label>
+    <button id="dNext" title="Next (→)">›</button>
+    <button id="dClose" title="Close (Esc)">✕</button>
+  </div>
+  <div class="dtools">
+    <span>View</span>
+    <select id="dZoom">
+      <option value="fit">fit – same size</option>
+      <option value="1">1:1 pixels</option>
+      <option value="2">2× pixels</option>
+      <option value="4">4× pixels</option>
+      <option value="8">8× pixels</option>
+    </select>
+    <label class="inline"><input type="checkbox" id="dCompressed"> show compressed result</label>
+    <label class="inline"><input type="checkbox" id="dDark"> dark background</label>
+    <span class="spacer"></span>
+    <label class="inline">Category in pack <select id="dCat"></select></label>
+  </div>
+  <div class="panels">
+    <figure class="panel" data-slot="orig">
+      <figcaption>Original 1× <span class="pinfo"></span></figcaption>
+      <div class="view"><canvas></canvas></div>
+      <div class="pacts"><button data-act="savepng">Save PNG</button></div>
+    </figure>
+    <figure class="panel" data-slot="x2">
+      <figcaption>2× <span class="pinfo"></span></figcaption>
+      <div class="view"><canvas></canvas><div class="emptyslot">empty – drop a PNG here</div></div>
+      <div class="pacts">
+        <button data-act="import">Import PNG…</button>
+        <select data-act="scale" title="Sharp scale the original (classic pixel methods, no AI)">
+          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option>
+        </select>
+        <button data-act="from4">From 4×</button>
+        <select data-act="fmt" title="Format in the pack"><option value="auto">auto</option><option value="RGBA8">RGBA8 lossless</option><option value="BC1">BC1</option><option value="BC3">BC3</option></select>
+        <select data-act="alpha" title="Transparency"><option value="">alpha…</option><option value="copy">use original alpha</option><option value="drop">make opaque</option></select>
+        <button data-act="savepng">Save PNG</button>
+        <button data-act="remove" class="danger">Remove</button>
+      </div>
+      <p class="pwarn"></p>
+    </figure>
+    <figure class="panel" data-slot="x4">
+      <figcaption>4× <span class="pinfo"></span></figcaption>
+      <div class="view"><canvas></canvas><div class="emptyslot">empty – drop a PNG here</div></div>
+      <div class="pacts">
+        <button data-act="import">Import PNG…</button>
+        <select data-act="scale" title="Sharp scale the original (classic pixel methods, no AI)">
+          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option>
+        </select>
+        <select data-act="fmt" title="Format in the pack"><option value="auto">auto</option><option value="RGBA8">RGBA8 lossless</option><option value="BC1">BC1</option><option value="BC3">BC3</option></select>
+        <select data-act="alpha" title="Transparency"><option value="">alpha…</option><option value="copy">use original alpha</option><option value="drop">make opaque</option></select>
+        <button data-act="savepng">Save PNG</button>
+        <button data-act="remove" class="danger">Remove</button>
+      </div>
+      <p class="pwarn"></p>
+    </figure>
+  </div>
+  <input id="slotInput" type="file" accept="image/png" hidden>
+  <div class="dnotes">
+    <label class="field"><span>Tags</span><input id="dTags" placeholder="comma separated, e.g. cockpit, left panel"></label>
+    <label class="field grow"><span>Notes</span><textarea id="dNote" rows="2" placeholder="where it appears, ideas, to-dos"></textarea></label>
+    <p id="dSrc" class="muted small"></p>
+  </div>
+</dialog>
+
+<dialog id="buildDlg">
+  <h2>Build texture pack</h2>
+  <form id="buildForm" method="dialog">
+    <div class="grid2">
+      <label class="field"><span>Pack name</span><input id="bName" required maxlength="80" placeholder="My HD Cockpit"></label>
+      <label class="field"><span>Author</span><input id="bAuthor" required maxlength="60" placeholder="your name or handle"></label>
+      <label class="field"><span>Pack id</span><input id="bId" required pattern="[a-z0-9]+(\.[a-z0-9\-]+)+" placeholder="author.pack-name"></label>
+      <label class="field"><span>Version</span><input id="bVersion" required value="1.0.0" placeholder="1.0.0"></label>
+      <label class="field"><span>License</span>
+        <select id="bLicense">
+          <option>CC-BY-4.0</option><option>CC-BY-SA-4.0</option><option>CC-BY-NC-4.0</option><option>CC0-1.0</option>
+          <option>All rights reserved</option><option value="custom">other…</option>
+        </select></label>
+      <label class="field"><span>Other license</span><input id="bLicenseCustom" disabled placeholder="license name"></label>
+      <label class="field"><span>Game</span><input id="bGame" readonly></label>
+      <label class="field"><span>Format</span>
+        <select id="bCompress">
+          <option value="bc">compressed (BC1 / BC3, small)</option>
+          <option value="lossless">lossless (RGBA8, sharpest, large)</option>
+        </select></label>
+      <label class="field"><span>Contents</span>
+        <select id="bScope"><option value="sel">selected textures</option><option value="all">all textures with my images</option></select></label>
+      <label class="field"><span>Priority</span>
+        <select id="bPriority"><option value="normal">normal</option><option value="fallback">fallback (other packs win)</option></select></label>
+    </div>
+    <label class="field"><span>Description</span><textarea id="bDesc" rows="2" maxlength="500"></textarea></label>
+    <p id="bSummary" class="summary"></p>
+    <p id="bDerived" class="warn" hidden></p>
+    <div class="actions"><button id="bGo" class="primary" value="default">Build &amp; download</button><button id="bCancel" value="cancel" formnovalidate>Close</button></div>
+  </form>
+  <div id="bResult" hidden></div>
+</dialog>
+
+<dialog id="checkDlg">
+  <h2>Check packs</h2>
+  <p class="muted">Pick one or more <code>.sbpack</code> files in load order (the first one wins when two packs change the same texture). The same rules as the launcher's Packs page.</p>
+  <div class="row">
+    <button id="cPick" class="primary">Choose .sbpack files…</button>
+    <input id="cInput" type="file" accept=".sbpack" multiple hidden>
+    <label class="inline">Game <select id="cGame"><option value="sb">Steel Battalion</option><option value="loc">Line of Contact</option></select></label>
+  </div>
+  <div id="cResult"></div>
+  <div class="actions"><button id="cClose">Close</button></div>
+</dialog>
+
+<dialog id="gameDlg">
+  <h2>Which game is this dump from?</h2>
+  <p class="muted">The folder does not say it. Steelbound writes Line of Contact dumps into a <code>loc</code> folder.</p>
+  <div class="actions"><button id="gSb" class="primary">Steel Battalion</button><button id="gLoc" class="primary">Line of Contact</button></div>
+</dialog>
+
+<dialog id="helpDlg">
+  <h2>Help</h2>
+  <div class="helpbody">
+    <h3>1. Turn on the texture dump in Steelbound</h3>
+    <p>Close the game. Open your <code>user.cfg</code> (launcher: <b>Advanced › Diagnostics › Show</b> tells you where it is) and add:</p>
+    <pre>tex_dump=1
+remaster_dir=D:/SteelboundTextures</pre>
+    <p>Use any empty folder you like for <code>remaster_dir</code>. Start the game and play the parts you want to change: every texture the game uses is written once as PNG with an <code>index.json</code>. Steel Battalion goes to <code>…/dump</code>, Line of Contact to <code>…/loc/dump</code>. Remove <code>tex_dump=1</code> again when you are done – dumping costs some speed.</p>
+    <h3>2. Work on textures</h3>
+    <p>Open the folder here. Click a texture: the original is on the left, your 2× and 4× versions on the right. A 2× image must be exactly twice the original size, 4× four times. Other sizes with the same shape are resized for you. Textures marked <i>Not replaceable</i> are written by the game while it runs (movies, text layers); the game never swaps them.</p>
+    <p><b>Sharp scale</b> creates a starting point from the original with classic pixel methods (no AI). Export it with <b>Save PNG</b>, paint over it in any image editor and import it again. Scaled originals are still the game's artwork: keep packs made only from them for yourself.</p>
+    <p>Optional: you can upscale with an external AI tool of your choice and import the result as PNG. Nothing like that is bundled here.</p>
+    <h3>3. Build and install</h3>
+    <p>Tick <b>in pack</b> for the textures you want (or filter, for example <i>Cockpit</i>, and use <b>Select shown</b>), then <b>Build pack…</b>. The pack is checked right away with the launcher's rules. In the launcher open <b>Packs</b>, use <b>+ Add pack…</b> or drop the file onto the window, and pick the texture detail 2× or 4×.</p>
+    <h3>Privacy</h3>
+    <p>The studio runs entirely in your browser and has no network access. Your images and notes are stored in this browser only (IndexedDB / local storage).</p>
+  </div>
+  <div class="actions"><button id="hClose">Close</button></div>
+</dialog>
+
+<div id="busy" hidden><div class="busybox"><p id="busyText">Working…</p><progress id="busyBar" max="1" value="0"></progress></div></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="js/core/bytes.js"></script>
+<script src="js/core/png.js"></script>
+<script src="js/core/bc.js"></script>
+<script src="js/core/dds.js"></script>
+<script src="js/core/zip.js"></script>
+<script src="js/core/sbpack.js"></script>
+<script src="js/core/scale.js"></script>
+<script src="js/core/dump.js"></script>
+<script src="js/app/store.js"></script>
+<script src="js/app/app.js"></script>
+</body>
+</html>

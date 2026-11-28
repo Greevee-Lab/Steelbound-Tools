@@ -1,0 +1,51 @@
+# Steelbound Tools
+
+Community tools for [Steelbound](https://github.com/Greevee-Lab/Steelbound), the
+game preservation project for **Steel Battalion** and **Line of Contact**.
+
+I keep the tools in their own repository so that Steelbound itself stays small
+and players can build things around it – starting with their own texture packs.
+
+| Tool | What it does |
+|---|---|
+| [Texture Studio](tools/texture-studio/) | Browse the textures your game uses, add your own 2× / 4× versions, build a `.sbpack` texture pack and check it with the launcher's rules. Works for the whole game or just a part, for example only the cockpit. |
+
+More tools may follow in `tools/<name>/`.
+
+## No game data
+
+This repository contains **no game data** – no textures, no screenshots, no
+extracted files, no packs. The tools only work with data your own copy of the
+game produces on your computer (for example Steelbound's texture dump).
+Tests use self-made patterns only.
+
+**Steelbound does not provide texture packs.** It supports packs that players
+make and share themselves. A pack you share should contain only your own
+artwork; you are responsible for what you share.
+
+## Quick start: Texture Studio
+
+1. Download or clone this repository.
+2. Open `tools/texture-studio/index.html` in a current Chrome or Edge.
+3. Follow the steps in [the Texture Studio guide](tools/texture-studio/README.md).
+
+Nothing to install, nothing to run: the studio is a plain web page that works
+offline. It has no network access and uploads nothing.
+
+## License
+
+The tools are free software under the **GNU General Public License v3.0 or
+later** (`GPL-3.0-or-later`, see [LICENSE](LICENSE)).
+
+The `.sbpack` format is specified by the Steelbound project in
+`PACK_FORMAT.md` under CC BY 4.0; the Texture Studio implements that open
+specification.
+
+Steel Battalion and Line of Contact are trademarks of their respective owners.
+This project is not affiliated with or endorsed by them.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome – see
+[CONTRIBUTING.md](CONTRIBUTING.md). Please never attach game files or textures
+taken from the game.

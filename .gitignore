@@ -1,0 +1,9 @@
+# local helpers and outputs - never commit packs, textures or dumps
+node_modules/
+.check-repo.local
+out/
+tmp/
+*.sbpack
+*.dds
+*.png
+*.zip

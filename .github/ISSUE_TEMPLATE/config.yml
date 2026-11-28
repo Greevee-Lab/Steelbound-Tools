@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Steelbound (the client itself)
+    url: https://github.com/Greevee-Lab/Steelbound/issues
+    about: Problems with the game client or the launcher belong to the Steelbound repository.

@@ -1,0 +1,868 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// app.js - Texture Studio user interface. Runs fully offline in the browser.
+(function () {
+  'use strict';
+  const { png: PNG, bc: BC, dds: DDS, sbpack: P, scale: SC, dump: DU, store: ST } = globalThis.SBTS;
+  const $ = (id) => document.getElementById(id);
+  const GAME_NAME = { sb: 'Steel Battalion', loc: 'Line of Contact' };
+  const SLOTS = ['x2', 'x4'];
+  const FACTOR = { x2: 2, x4: 4 };
+  const PAGE = 240;
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  const S = {
+    games: {},          // key -> {key, entries, byHash, src, where}
+    game: null,
+    vmeta: ST.Prefs.get('vmeta', {}), // "game:hash:slot" -> {w,h,kind,derived,fmt,alpha,source,note}
+    sel: { sb: new Set(ST.Prefs.get('sel.sb', [])), loc: new Set(ST.Prefs.get('sel.loc', [])) },
+    filtered: [],
+    rendered: 0,
+    thumbs: new Map(),  // hash -> object URL
+    cur: -1,            // index in filtered (detail view)
+    cache: new Map(),   // rgba cache key -> {w,h,data}
+  };
+
+  // ---------------------------------------------------------------- helpers
+  let toastT = 0;
+  function toast(msg, bad) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.className = 'show' + (bad ? ' bad' : '');
+    clearTimeout(toastT);
+    toastT = setTimeout(() => { t.className = ''; }, bad ? 6000 : 3000);
+  }
+  function busy(text, frac) {
+    const b = $('busy');
+    if (text === false) { b.hidden = true; return; }
+    b.hidden = false;
+    $('busyText').textContent = text;
+    const bar = $('busyBar');
+    if (frac === undefined) bar.removeAttribute('value'); else bar.value = frac;
+  }
+  function el(tag, attrs, kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v);
+    }
+    for (const c of [].concat(kids || [])) if (c) e.append(c);
+    return e;
+  }
+  function download(blob, name) {
+    const a = el('a', { href: URL.createObjectURL(blob), download: name });
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }
+  function errText(e) { return (e && e.message) ? e.message : String(e); }
+  const vk = (g, h, s) => g + ':' + h + ':' + s;
+  const saveVmeta = () => ST.Prefs.set('vmeta', S.vmeta);
+  const saveSel = (g) => ST.Prefs.set('sel.' + g, Array.from(S.sel[g]));
+  const G = () => S.games[S.game];
+  const hasVar = (g, h, s) => !!S.vmeta[vk(g, h, s)];
+  const hasAny = (g, h) => SLOTS.some((s) => hasVar(g, h, s));
+  function catOf(e) {
+    if (e.cpu) return 'cpu';
+    const n = ST.Notes.get(S.game, e.hash);
+    return n.category || e.category;
+  }
+
+  // ---------------------------------------------------------------- variants
+  async function putVariant(g, hash, slot, rgba, w, h, meta) {
+    const png = await PNG.encodePNG(rgba, w, h);
+    const m = Object.assign({ w, h, kind: 'manual', derived: false, fmt: 'auto', source: '' }, meta, { alpha: PNG.alphaKind(rgba) });
+    await ST.Variants.put(g, hash, slot, { png, meta: m });
+    S.vmeta[vk(g, hash, slot)] = m;
+    S.cache.set(vk(g, hash, slot), { w, h, data: rgba });
+    saveVmeta();
+  }
+  async function delVariant(g, hash, slot) {
+    await ST.Variants.del(g, hash, slot);
+    delete S.vmeta[vk(g, hash, slot)];
+    S.cache.delete(vk(g, hash, slot));
+    saveVmeta();
+  }
+  async function variantRGBA(g, hash, slot) {
+    const k = vk(g, hash, slot);
+    if (S.cache.has(k)) return S.cache.get(k);
+    const v = await ST.Variants.get(g, hash, slot);
+    if (!v) return null;
+    const img = await PNG.decodePNG(v.png);
+    cachePut(k, { w: img.w, h: img.h, data: img.data });
+    return S.cache.get(k);
+  }
+  function cachePut(k, v) {
+    S.cache.set(k, v);
+    if (S.cache.size > 24) S.cache.delete(S.cache.keys().next().value);
+  }
+  async function origRGBA(e) {
+    const k = 'orig:' + S.game + ':' + e.hash;
+    if (S.cache.has(k)) return S.cache.get(k);
+    const f = await G().src.getFile(e.file);
+    const img = await PNG.decodePNG(new Uint8Array(await f.arrayBuffer()));
+    cachePut(k, { w: img.w, h: img.h, data: img.data });
+    return S.cache.get(k);
+  }
+  function fmtFor(meta, mode) {
+    if (meta.fmt === 'RGBA8' || meta.fmt === 'BC1' || meta.fmt === 'BC3') return meta.fmt;
+    if (mode === 'lossless') return 'RGBA8';
+    return meta.alpha === 'none' ? 'BC1' : 'BC3';
+  }
+  // Reconcile metadata with IndexedDB (e.g. after local storage was cleared).
+  async function reconcile() {
+    let keys = [];
+    try { keys = await ST.Variants.keys(); } catch (e) { toast('Browser storage is not available: ' + errText(e), true); return; }
+    const ks = new Set(keys.map(String));
+    let changed = false;
+    for (const k of Object.keys(S.vmeta)) if (!ks.has(k)) { delete S.vmeta[k]; changed = true; }
+    for (const k of ks) {
+      if (S.vmeta[k]) continue;
+      const [g, h, s] = k.split(':');
+      const v = await ST.Variants.get(g, h, s);
+      if (v && v.meta) { S.vmeta[k] = v.meta; changed = true; }
+    }
+    if (changed) saveVmeta();
+  }
+
+  // ---------------------------------------------------------------- loading
+  function dirSource(dir) {
+    return { async getFile(name) { return (await dir.getFileHandle(name)).getFile(); } };
+  }
+  async function subdir(root, rel) {
+    let d = root;
+    for (const part of rel.split('/').filter(Boolean)) {
+      try { d = await d.getDirectoryHandle(part); } catch (e) { return null; }
+    }
+    return d;
+  }
+  async function pngSizes(src, names) {
+    const sizes = new Map();
+    for (const n of names) {
+      try {
+        const f = await src.getFile(n);
+        const s = PNG.pngSize(new Uint8Array(await f.slice(0, 33).arrayBuffer()));
+        if (s) sizes.set(n.slice(0, 16).toLowerCase(), s);
+      } catch (e) { /* skip */ }
+    }
+    return sizes;
+  }
+  function askGame() {
+    return new Promise((resolve) => {
+      const d = $('gameDlg');
+      const done = (g) => { d.close(); resolve(g); };
+      $('gSb').onclick = () => done('sb');
+      $('gLoc').onclick = () => done('loc');
+      d.oncancel = (ev) => { ev.preventDefault(); };
+      d.showModal();
+    });
+  }
+  async function register(found, pickedName) {
+    let n = 0;
+    for (const f of found) {
+      let entries = f.indexText != null ? DU.parseIndex(f.indexText) : DU.entriesFromFiles(f.pngs, await pngSizes(f.src, f.pngs));
+      if (!entries.length) continue;
+      let g = DU.guessGame(f.rel, pickedName);
+      if (!g) g = await askGame();
+      for (const u of S.thumbs.values()) URL.revokeObjectURL(u);
+      S.thumbs.clear();
+      S.games[g] = { key: g, entries, byHash: new Map(entries.map((e) => [e.hash, e])), src: f.src, where: (pickedName || '') + (f.rel ? '/' + f.rel : '') };
+      S.game = g;
+      n++;
+    }
+    if (!n) { toast('No texture dump found in this folder (index.json or <hash>.png files).', true); return; }
+    S.cache.clear();
+    ST.Prefs.set('game', S.game);
+    renderTabs();
+    buildFilterOptions();
+    applyFilters();
+    toast('Loaded ' + Object.values(S.games).map((x) => GAME_NAME[x.key] + ': ' + x.entries.length).join(' · '));
+  }
+  async function loadFromHandle(root) {
+    busy('Reading dump folder…');
+    try {
+      const found = [];
+      for (const rel of DU.CANDIDATE_DIRS) {
+        const dir = await subdir(root, rel);
+        if (!dir) continue;
+        let text = null;
+        try { text = await (await (await dir.getFileHandle('index.json')).getFile()).text(); } catch (e) { text = null; }
+        if (text != null) { found.push({ rel, src: dirSource(dir), indexText: text }); continue; }
+        const pngs = [];
+        for await (const [name, h] of dir.entries()) if (h.kind === 'file' && /^[0-9a-f]{16}\.png$/i.test(name)) pngs.push(name);
+        if (pngs.length) found.push({ rel, src: dirSource(dir), indexText: null, pngs });
+      }
+      busy(false);
+      await register(found, root.name);
+    } catch (e) { busy(false); toast('Could not read the folder: ' + errText(e), true); }
+  }
+  async function loadFromFileList(files) {
+    busy('Reading dump folder…');
+    try {
+      const map = new Map();
+      let picked = '';
+      for (const f of files) {
+        let rel = f.webkitRelativePath || f.name;
+        const parts = rel.split('/');
+        if (f.webkitRelativePath && parts.length > 1) { picked = parts[0]; rel = parts.slice(1).join('/'); }
+        map.set(rel, f);
+      }
+      const found = [];
+      for (const rel of DU.CANDIDATE_DIRS) {
+        const pre = rel ? rel + '/' : '';
+        const src = { async getFile(name) { const f = map.get(pre + name); if (!f) throw new Error('missing ' + name); return f; } };
+        const idx = map.get(pre + 'index.json');
+        if (idx) { found.push({ rel, src, indexText: await idx.text() }); continue; }
+        const pngs = [];
+        for (const k of map.keys()) {
+          if (!k.startsWith(pre)) continue;
+          const rest = k.slice(pre.length);
+          if (/^[0-9a-f]{16}\.png$/i.test(rest)) pngs.push(rest);
+        }
+        if (pngs.length) found.push({ rel, src, indexText: null, pngs });
+      }
+      busy(false);
+      await register(found, picked);
+    } catch (e) { busy(false); toast('Could not read the files: ' + errText(e), true); }
+  }
+
+  // ---------------------------------------------------------------- tabs, filters, grid
+  function renderTabs() {
+    const nav = $('gameTabs');
+    nav.textContent = '';
+    for (const g of ['sb', 'loc']) {
+      if (!S.games[g]) continue;
+      nav.append(el('button', { class: g === S.game ? 'active' : '', text: GAME_NAME[g] + ' (' + S.games[g].entries.length + ')',
+        'data-game': g, onclick: () => { S.game = g; S.cache.clear(); renderTabs(); buildFilterOptions(); applyFilters(); } }));
+    }
+    $('btnBuild').disabled = !S.game;
+    $('welcome').hidden = !!S.game;
+  }
+  function buildFilterOptions() {
+    const g = G();
+    if (!g) return;
+    const counts = {};
+    for (const e of g.entries) { const c = catOf(e); counts[c] = (counts[c] || 0) + 1; }
+    const off = new Set(ST.Prefs.get('catsOff', ['cpu']));
+    const box = $('fCats');
+    box.textContent = '';
+    for (const c of DU.DUMP_CATEGORIES) {
+      if (!counts[c]) continue;
+      const cb = el('input', { type: 'checkbox', value: c });
+      cb.checked = !off.has(c);
+      cb.addEventListener('change', () => {
+        const o = new Set(ST.Prefs.get('catsOff', ['cpu']));
+        if (cb.checked) o.delete(c); else o.add(c);
+        ST.Prefs.set('catsOff', Array.from(o));
+        applyFilters();
+      });
+      box.append(el('label', {}, [cb, el('span', { text: DU.CATEGORY_LABEL[c] || c }), el('span', { class: 'n', text: String(counts[c]) })]));
+    }
+    const sizes = {};
+    for (const e of g.entries) { const k = e.w + 'x' + e.h; sizes[k] = (sizes[k] || 0) + 1; }
+    const fs = $('fSize');
+    const keep = fs.value;
+    fs.textContent = '';
+    fs.append(el('option', { value: '', text: 'any' }));
+    for (const k of Object.keys(sizes).sort((a, b) => { const [aw, ah] = a.split('x').map(Number), [bw, bh] = b.split('x').map(Number); return bw * bh - aw * ah || bw - aw; })) {
+      fs.append(el('option', { value: k, text: k.replace('x', ' × ') + '  (' + sizes[k] + ')' }));
+    }
+    fs.value = sizes[keep] ? keep : '';
+  }
+  function applyFilters() {
+    const g = G();
+    if (!g) return;
+    const q = $('fSearch').value.trim().toLowerCase();
+    const off = new Set(ST.Prefs.get('catsOff', ['cpu']));
+    const size = $('fSize').value, alpha = $('fAlpha').value, state = $('fState').value, sort = $('fSort').value;
+    const sel = S.sel[S.game];
+    const list = g.entries.filter((e) => {
+      if (off.has(catOf(e))) return false;
+      if (size && e.w + 'x' + e.h !== size) return false;
+      if (alpha && e.alphaKind !== alpha) return false;
+      const done = hasAny(S.game, e.hash);
+      if (state === 'done' && !done) return false;
+      if (state === 'todo' && done) return false;
+      if (state === 'sel' && !sel.has(e.hash)) return false;
+      const n = ST.Notes.get(S.game, e.hash);
+      if (state === 'notes' && !n.note && !n.tags.length) return false;
+      if (q) {
+        const hay = (e.hash + ' ' + n.tags.join(' ') + ' ' + n.note + ' ' + e.src + ' ' + catOf(e)).toLowerCase();
+        if (q.split(/\s+/).some((t) => hay.indexOf(t) < 0)) return false;
+      }
+      return true;
+    });
+    const by = {
+      uses: (a, b) => b.uses - a.uses || a.hash.localeCompare(b.hash),
+      size: (a, b) => b.w * b.h - a.w * a.h || a.hash.localeCompare(b.hash),
+      hash: (a, b) => a.hash.localeCompare(b.hash),
+      cat: (a, b) => catOf(a).localeCompare(catOf(b)) || b.uses - a.uses,
+    }[sort] || ((a, b) => 0);
+    list.sort(by);
+    S.filtered = list;
+    S.rendered = 0;
+    $('grid').textContent = '';
+    renderMore();
+    updateStatus();
+    ST.Prefs.set('filters', { q: $('fSearch').value, alpha, state, sort });
+  }
+  const thumbObs = new IntersectionObserver((ents) => {
+    for (const it of ents) {
+      if (!it.isIntersecting) continue;
+      thumbObs.unobserve(it.target);
+      loadThumb(it.target);
+    }
+  }, { root: $('gridWrap'), rootMargin: '300px' });
+  async function loadThumb(card) {
+    const hash = card.dataset.hash, g = G();
+    if (!g) return;
+    const e = g.byHash.get(hash);
+    let u = S.thumbs.get(hash);
+    if (!u) {
+      try { u = URL.createObjectURL(await g.src.getFile(e.file)); S.thumbs.set(hash, u); } catch (er) { return; }
+    }
+    const img = card.querySelector('img');
+    if (img) img.src = u;
+  }
+  function cardFor(e, idx) {
+    const g = S.game, n = ST.Notes.get(g, e.hash), cpu = e.cpu;
+    const ck = el('input', { type: 'checkbox', class: 'ck', title: cpu ? 'not replaceable' : 'include in pack' });
+    ck.checked = S.sel[g].has(e.hash);
+    ck.disabled = cpu;
+    ck.addEventListener('click', (ev) => { ev.stopPropagation(); toggleSel(e.hash, ck.checked); });
+    const badges = el('div', { class: 'badges' }, [
+      cpu ? el('span', { class: 'badge lock', text: 'locked' }) : null,
+      (n.note || n.tags.length) ? el('span', { class: 'badge note', text: '✎' }) : null,
+      el('span', { class: 'badge' + (hasVar(g, e.hash, 'x2') ? ' on' : ''), text: '2×' }),
+      el('span', { class: 'badge' + (hasVar(g, e.hash, 'x4') ? ' on' : ''), text: '4×' }),
+    ]);
+    const card = el('div', { class: 'card' + (ck.checked ? ' sel' : ''), role: 'listitem', 'data-hash': e.hash, title: e.hash, onclick: () => openDetail(idx) }, [
+      ck, badges,
+      el('div', { class: 'thumb' }, [el('img', { alt: '', loading: 'lazy' })]),
+      el('div', { class: 'cap' }, [el('span', { text: e.w + '×' + e.h }), el('span', { class: 'cat', text: DU.CATEGORY_LABEL[catOf(e)] || catOf(e) })]),
+    ]);
+    return card;
+  }
+  function renderMore() {
+    const grid = $('grid');
+    const end = Math.min(S.filtered.length, S.rendered + PAGE);
+    const frag = document.createDocumentFragment();
+    for (let i = S.rendered; i < end; i++) {
+      const c = cardFor(S.filtered[i], i);
+      frag.append(c);
+      thumbObs.observe(c);
+    }
+    grid.append(frag);
+    S.rendered = end;
+  }
+  new IntersectionObserver((ents) => { if (ents.some((x) => x.isIntersecting) && S.rendered < S.filtered.length) renderMore(); },
+    { root: $('gridWrap'), rootMargin: '600px' }).observe($('sentinel'));
+  function refreshCard(hash) {
+    const c = $('grid').querySelector('.card[data-hash="' + hash + '"]');
+    if (!c) return;
+    const idx = S.filtered.findIndex((e) => e.hash === hash);
+    if (idx < 0) return;
+    const nc = cardFor(S.filtered[idx], idx);
+    c.replaceWith(nc);
+    loadThumb(nc);
+  }
+  function toggleSel(hash, on) {
+    const s = S.sel[S.game];
+    if (on) s.add(hash); else s.delete(hash);
+    saveSel(S.game);
+    const c = $('grid').querySelector('.card[data-hash="' + hash + '"]');
+    if (c) { c.classList.toggle('sel', on); const ck = c.querySelector('.ck'); if (ck) ck.checked = on; }
+    updateStatus();
+  }
+  function updateStatus() {
+    const g = G();
+    if (!g) return;
+    const withImg = g.entries.filter((e) => hasAny(S.game, e.hash)).length;
+    const sel = Array.from(S.sel[S.game]).filter((h) => g.byHash.has(h));
+    const ready = sel.filter((h) => hasAny(S.game, h)).length;
+    $('statusText').textContent = GAME_NAME[S.game] + ' – ' + g.entries.length + ' textures from ' + (g.where || 'dump') + ' · ' + withImg + ' with my images';
+    $('selInfo').textContent = sel.length + ' selected (' + ready + ' ready for the pack)';
+    $('stats').textContent = 'Showing ' + S.filtered.length + ' of ' + g.entries.length + '.';
+  }
+
+  // ---------------------------------------------------------------- detail view
+  const dlg = $('detail');
+  const panel = (slot) => dlg.querySelector('.panel[data-slot="' + slot + '"]');
+  function curEntry() { return S.filtered[S.cur]; }
+  function openDetail(idx) {
+    S.cur = idx;
+    if (!dlg.open) dlg.showModal();
+    renderDetail();
+  }
+  function drawCanvas(cv, img) {
+    cv.width = img.w; cv.height = img.h;
+    const ctx = cv.getContext('2d');
+    const id = ctx.createImageData(img.w, img.h);
+    id.data.set(img.data);
+    ctx.putImageData(id, 0, 0);
+  }
+  function applyZoom() {
+    const z = $('dZoom').value;
+    const dark = $('dDark').checked;
+    for (const slot of ['orig', 'x2', 'x4']) {
+      const v = panel(slot).querySelector('.view'), cv = v.querySelector('canvas');
+      v.classList.toggle('fit', z === 'fit');
+      v.classList.toggle('dark', dark);
+      if (z === 'fit') { cv.style.width = ''; cv.style.height = ''; }
+      else { cv.style.width = (cv.width * Number(z)) + 'px'; cv.style.height = (cv.height * Number(z)) + 'px'; }
+    }
+  }
+  let renderSeq = 0;
+  async function renderDetail() {
+    const e = curEntry();
+    if (!e) return;
+    const seq = ++renderSeq;
+    const g = S.game;
+    $('dHash').textContent = e.hash;
+    $('dMeta').textContent = e.w + ' × ' + e.h + ' · ' + (e.fmt || '?') + ' · transparency: ' + e.alphaKind + ' · used ' + e.uses + '× · ' + (S.cur + 1) + '/' + S.filtered.length;
+    $('dSel').checked = S.sel[g].has(e.hash);
+    $('dSel').disabled = e.cpu;
+    const n = ST.Notes.get(g, e.hash);
+    $('dTags').value = n.tags.join(', ');
+    $('dNote').value = n.note;
+    $('dSrc').textContent = (e.src ? 'Source: ' + e.src + ' · ' : '') + 'Category from dump: ' + (DU.CATEGORY_LABEL[e.category] || e.category) + (e.catReason ? ' (' + e.catReason + ')' : '');
+    const dc = $('dCat');
+    dc.textContent = '';
+    for (const c of DU.DUMP_CATEGORIES.filter((x) => x !== 'cpu')) dc.append(el('option', { value: c, text: DU.CATEGORY_LABEL[c] }));
+    dc.value = e.cpu ? 'unknown' : catOf(e);
+    dc.disabled = e.cpu;
+    for (const p of dlg.querySelectorAll('.panel')) for (const c of p.querySelectorAll('button,select')) c.disabled = e.cpu && p.dataset.slot !== 'orig';
+    // original
+    try {
+      const o = await origRGBA(e);
+      if (seq !== renderSeq) return;
+      drawCanvas(panel('orig').querySelector('canvas'), o);
+      panel('orig').querySelector('.pinfo').textContent = o.w + ' × ' + o.h;
+    } catch (er) { panel('orig').querySelector('.pinfo').textContent = 'cannot read: ' + errText(er); }
+    const mode = $('bCompress').value || 'bc';
+    for (const slot of SLOTS) {
+      const p = panel(slot), cv = p.querySelector('canvas'), warn = p.querySelector('.pwarn');
+      const m = S.vmeta[vk(g, e.hash, slot)];
+      p.querySelector('.emptyslot').hidden = !!m;
+      p.querySelector('[data-act=fmt]').value = m ? (m.fmt || 'auto') : 'auto';
+      p.querySelector('[data-act=scale]').value = '';
+      p.querySelector('[data-act=alpha]').value = '';
+      for (const a of ['savepng', 'remove', 'fmt', 'alpha']) p.querySelector('[data-act=' + a + ']').disabled = !m || e.cpu;
+      const f4 = p.querySelector('[data-act=from4]');
+      if (f4) f4.disabled = e.cpu || !hasVar(g, e.hash, 'x4');
+      if (!m) {
+        cv.width = 1; cv.height = 1; cv.getContext('2d').clearRect(0, 0, 1, 1);
+        p.querySelector('.pinfo').textContent = 'target ' + e.w * FACTOR[slot] + ' × ' + e.h * FACTOR[slot];
+        warn.textContent = e.cpu ? 'The game writes this texture while running; it is never replaced.' : '';
+        warn.className = 'pwarn';
+        continue;
+      }
+      let img = await variantRGBA(g, e.hash, slot);
+      if (seq !== renderSeq) return;
+      const fmt = fmtFor(m, mode);
+      if ($('dCompressed').checked && fmt !== 'RGBA8') img = { w: img.w, h: img.h, data: BC.decode(BC.encode(img.data, img.w, img.h, fmt), img.w, img.h, fmt) };
+      drawCanvas(cv, img);
+      p.querySelector('.pinfo').textContent = m.w + ' × ' + m.h + ' · ' + fmt + (m.source ? ' · ' + m.source : '');
+      const w = [];
+      if (e.alphaKind === 'none' && m.alpha !== 'none') w.push('Your image has transparency, the original has none – the game may show holes. Use "make opaque" if unsure.');
+      if (e.alphaKind !== 'none' && m.alpha === 'none') w.push('The original uses transparency, your image is fully opaque. "use original alpha" copies it.');
+      if (fmt === 'BC1' && m.alpha !== 'none') w.push('BC1 drops transparency – choose BC3 or RGBA8.');
+      if (m.derived) w.push('Scaled from the original (game artwork) – keep such packs for yourself.');
+      if (m.note) w.push(m.note);
+      warn.textContent = w.join(' ') || 'OK – fits ' + e.w + ' × ' + e.h + ' × ' + FACTOR[slot] + '.';
+      warn.className = 'pwarn' + (w.length ? '' : ' ok');
+    }
+    applyZoom();
+  }
+  function step(d) {
+    if (!S.filtered.length) return;
+    S.cur = (S.cur + d + S.filtered.length) % S.filtered.length;
+    renderDetail();
+  }
+  async function importSlot(slot, bytes) {
+    const e = curEntry(), g = S.game;
+    let img;
+    try { img = await PNG.decodePNG(bytes); } catch (er) { toast('Not a usable PNG: ' + errText(er), true); return; }
+    const f = FACTOR[slot], tw = e.w * f, th = e.h * f;
+    if (img.w * e.h !== img.h * e.w) {
+      toast('Image is ' + img.w + ' × ' + img.h + ' but must have the shape of the original ' + e.w + ' × ' + e.h + ' (' + slot + ': ' + tw + ' × ' + th + ').', true);
+      return;
+    }
+    let note = '', data = img.data;
+    if (img.w !== tw) {
+      data = SC.resize(img.data, img.w, img.h, tw, th, 'auto');
+      note = 'Resized from ' + img.w + ' × ' + img.h + '.';
+    }
+    const old = S.vmeta[vk(g, e.hash, slot)];
+    await putVariant(g, e.hash, slot, data, tw, th, { kind: 'manual', derived: false, source: 'imported', fmt: old ? old.fmt : 'auto', note });
+    if (!e.cpu && !S.sel[g].has(e.hash)) toggleSel(e.hash, true);
+    refreshCard(e.hash);
+    updateStatus();
+    renderDetail();
+    toast(slot + ' image set' + (note ? ' (' + note.toLowerCase().replace(/\.$/, '') + ')' : '') + '.');
+  }
+  async function slotAction(slot, act, val) {
+    const e = curEntry(), g = S.game;
+    if (!e || e.cpu) return;
+    const k = vk(g, e.hash, slot), m = S.vmeta[k];
+    try {
+      if (act === 'import') { $('slotInput').dataset.slot = slot; $('slotInput').click(); return; }
+      if (act === 'scale' && val) {
+        if (m && !m.derived && !confirm('Replace your ' + slot + ' image with a scaled original?')) { renderDetail(); return; }
+        busy('Scaling…');
+        await tick();
+        const o = await origRGBA(e);
+        const data = SC.upscale(o.data, o.w, o.h, FACTOR[slot], val);
+        await putVariant(g, e.hash, slot, data, o.w * FACTOR[slot], o.h * FACTOR[slot], { kind: 'mixed', derived: true, source: 'scaled: ' + val, fmt: m ? m.fmt : 'auto' });
+        if (!S.sel[g].has(e.hash)) toggleSel(e.hash, true);
+      } else if (act === 'from4') {
+        const v4 = await variantRGBA(g, e.hash, 'x4'), m4 = S.vmeta[vk(g, e.hash, 'x4')];
+        if (!v4) return;
+        if (m && !confirm('Replace your 2× image with a reduced copy of the 4× image?')) return;
+        busy('Scaling…');
+        await tick();
+        const data = SC.resize(v4.data, v4.w, v4.h, e.w * 2, e.h * 2, 'auto');
+        await putVariant(g, e.hash, 'x2', data, e.w * 2, e.h * 2, { kind: m4.kind, derived: m4.derived, source: 'from 4×', fmt: m ? m.fmt : m4.fmt });
+      } else if (act === 'fmt' && m) {
+        m.fmt = val;
+        const v = await ST.Variants.get(g, e.hash, slot);
+        if (v) { v.meta = m; await ST.Variants.put(g, e.hash, slot, v); }
+        saveVmeta();
+      } else if (act === 'alpha' && m && val) {
+        const v = await variantRGBA(g, e.hash, slot);
+        let data;
+        if (val === 'copy') { const o = await origRGBA(e); data = SC.copyAlpha(v.data, v.w, v.h, o.data, o.w, o.h); }
+        else data = SC.dropAlpha(v.data);
+        await putVariant(g, e.hash, slot, data, v.w, v.h, Object.assign({}, m, { note: val === 'copy' ? 'Alpha copied from the original.' : 'Made opaque.' }));
+      } else if (act === 'savepng') {
+        if (slot === 'orig') { const f = await G().src.getFile(e.file); download(f, e.hash + '.png'); return; }
+        const v = await ST.Variants.get(g, e.hash, slot);
+        if (v) download(new Blob([v.png], { type: 'image/png' }), e.hash + '_' + slot + '.png');
+        return;
+      } else if (act === 'remove' && m) {
+        if (!confirm('Remove your ' + slot + ' image?')) return;
+        await delVariant(g, e.hash, slot);
+      } else return;
+    } catch (er) { toast(errText(er), true); } finally { busy(false); }
+    refreshCard(e.hash);
+    updateStatus();
+    renderDetail();
+  }
+  function saveNotes() {
+    const e = curEntry();
+    if (!e) return;
+    const n = ST.Notes.get(S.game, e.hash);
+    n.tags = $('dTags').value.split(',').map((t) => t.trim()).filter(Boolean);
+    n.note = $('dNote').value;
+    ST.Notes.set(S.game, e.hash, n);
+    refreshCard(e.hash);
+  }
+
+  // ---------------------------------------------------------------- build
+  function scopeItems() {
+    const g = G();
+    const scope = $('bScope').value;
+    const hashes = scope === 'all' ? g.entries.map((e) => e.hash) : Array.from(S.sel[S.game]);
+    return hashes.map((h) => g.byHash.get(h)).filter((e) => e && !e.cpu && hasAny(S.game, e.hash));
+  }
+  function updateBuildSummary() {
+    const g = G();
+    if (!g) return;
+    const items = scopeItems();
+    const nv = items.reduce((s, e) => s + SLOTS.filter((sl) => hasVar(S.game, e.hash, sl)).length, 0);
+    const missing = $('bScope').value === 'sel' ? Array.from(S.sel[S.game]).filter((h) => g.byHash.has(h) && !hasAny(S.game, h)).length : 0;
+    const cats = {};
+    for (const e of items) { const c = catOf(e); cats[c] = (cats[c] || 0) + 1; }
+    $('bSummary').textContent = items.length + ' textures, ' + nv + ' images (' +
+      Object.entries(cats).map(([c, n]) => (DU.CATEGORY_LABEL[c] || c) + ' ' + n).join(', ') + ')' +
+      (missing ? ' · ' + missing + ' selected textures have no image yet and are skipped' : '');
+    const derived = items.filter((e) => SLOTS.some((sl) => { const m = S.vmeta[vk(S.game, e.hash, sl)]; return m && m.derived; })).length;
+    $('bDerived').hidden = !derived;
+    $('bDerived').textContent = derived + ' of these textures are scaled originals (the game\'s artwork). Keep such a pack for yourself; share only packs with your own artwork.';
+    $('bGo').disabled = !items.length;
+  }
+  function openBuild() {
+    if (!G()) return;
+    const f = ST.Prefs.get('form', {});
+    $('bName').value = f.name || '';
+    $('bAuthor').value = f.author || '';
+    $('bId').value = f.id || '';
+    $('bVersion').value = f.version || '1.0.0';
+    $('bLicense').value = f.license && ['CC-BY-4.0', 'CC-BY-SA-4.0', 'CC-BY-NC-4.0', 'CC0-1.0', 'All rights reserved'].indexOf(f.license) >= 0 ? f.license : (f.license ? 'custom' : 'CC-BY-4.0');
+    $('bLicenseCustom').value = $('bLicense').value === 'custom' ? f.license : '';
+    $('bLicenseCustom').disabled = $('bLicense').value !== 'custom';
+    $('bDesc').value = f.description || '';
+    $('bPriority').value = f.priority || 'normal';
+    $('bGame').value = GAME_NAME[S.game];
+    $('bResult').hidden = true;
+    $('bResult').textContent = '';
+    updateBuildSummary();
+    $('buildDlg').showModal();
+  }
+  function formMeta() {
+    const lic = $('bLicense').value === 'custom' ? $('bLicenseCustom').value.trim() : $('bLicense').value;
+    return { name: $('bName').value.trim(), author: $('bAuthor').value.trim(), id: $('bId').value.trim(), version: $('bVersion').value.trim(),
+      license: lic, description: $('bDesc').value.trim(), game: S.game };
+  }
+  function showFindings(box, res, extra) {
+    box.textContent = '';
+    box.append(el('p', {}, [el('span', { class: 'verdict ' + res.verdict, text: res.verdict.toUpperCase() }),
+      document.createTextNode(' ' + (res.verdict === 'green' ? 'All checks passed – the launcher will accept this pack.' :
+        res.verdict === 'yellow' ? 'Loads, with warnings.' : 'The launcher will reject this pack.'))]));
+    if (res.findings.length) {
+      const f = el('div', { class: 'findings' });
+      for (const x of res.findings) f.append(el('div', { class: x.level, text: P.findingText(x) }));
+      box.append(f);
+    }
+    if (extra) box.append(extra);
+  }
+  async function doBuild(ev) {
+    ev.preventDefault();
+    const meta = formMeta();
+    const errs = P.checkMeta(meta);
+    if (errs.length) { toast(errs.join('; '), true); return; }
+    ST.Prefs.set('form', { name: meta.name, author: meta.author, id: meta.id, version: meta.version, license: meta.license, description: meta.description, priority: $('bPriority').value });
+    const mode = $('bCompress').value, prio = $('bPriority').value, g = S.game;
+    const items = scopeItems().map((e) => {
+      const variants = {};
+      let derived = false;
+      for (const slot of SLOTS) {
+        const m = S.vmeta[vk(g, e.hash, slot)];
+        if (!m) continue;
+        derived = derived || !!m.derived;
+        variants[slot] = { fmt: fmtFor(m, mode), load: async () => { const v = await variantRGBA(g, e.hash, slot); return { rgba: v.data, w: v.w, h: v.h }; } };
+      }
+      return { hash: e.hash, category: catOf(e), kind: derived ? 'mixed' : 'manual', priority: prio, orig: { w: e.w, h: e.h, fmt: e.fmt || undefined }, variants };
+    });
+    if (!items.length) return;
+    try {
+      busy('Building pack…', 0);
+      const r = await P.buildPack(meta, items, { yieldFn: tick, onProgress: (d, t, what) => busy('Encoding ' + what + ' (' + d + '/' + t + ')…', d / t) });
+      busy('Checking pack…');
+      const res = await P.validatePack(r.blob, { game: g });
+      busy(false);
+      const name = meta.id + '-' + meta.version + '.sbpack';
+      download(r.blob, name);
+      const tips = el('div', {}, [
+        el('p', { text: 'Saved as ' + name + ' (' + (r.blob.size / 1048576).toFixed(1) + ' MB, ' + r.manifest.entries.length + ' textures).' }),
+        el('p', { class: 'muted', text: 'Install: Steelbound launcher › Packs › "+ Add pack…" (or drop the file onto the launcher), then choose texture detail 2× or 4×. Texture packs are Experimental in the launcher.' }),
+        el('button', { text: 'Download again', onclick: () => download(r.blob, name) }),
+      ]);
+      $('bResult').hidden = false;
+      showFindings($('bResult'), res, tips);
+    } catch (er) { busy(false); toast('Build failed: ' + errText(er), true); }
+  }
+
+  // ---------------------------------------------------------------- check packs / load pack
+  async function checkFiles(files) {
+    const box = $('cResult');
+    box.textContent = '';
+    const game = $('cGame').value;
+    const packs = [];
+    busy('Checking…');
+    try {
+      for (const f of files) {
+        const res = await P.validatePack(f, { game });
+        const m = res.manifest || {};
+        const wrap = el('div', { class: 'packres' }, [el('b', { text: f.name }), el('span', { class: 'muted', text: '  ' + (m.name || '?') + ' ' + (m.version || '') + ' · ' + res.entries.length + ' textures' })]);
+        const inner = el('div');
+        showFindings(inner, res);
+        wrap.append(inner);
+        box.append(wrap);
+        packs.push({ label: f.name, entries: res.entries });
+      }
+      if (packs.length > 1) {
+        const ov = P.overlap(packs);
+        const t = el('table', { class: 'ov' }, [el('tr', {}, [el('th', { text: 'Order' }), el('th', { text: 'Pack' }), el('th', { text: 'Textures' }), el('th', { text: 'Covered by a higher pack' })])]);
+        ov.perPack.forEach((p, i) => t.append(el('tr', {}, [el('td', { text: String(i + 1) }), el('td', { text: p.label }), el('td', { text: String(p.total) }),
+          el('td', { text: p.covered ? p.covered + ' (' + Object.entries(p.coveredBy).map(([k, v]) => k + ': ' + v).join(', ') + ')' : '–' })])));
+        box.append(el('h3', { text: 'Conflicts' }), t,
+          el('p', { class: 'muted', text: ov.shared ? 'When two packs change the same texture, the higher one wins (normal entries before fallback entries).' : 'No conflicts: every texture comes from one pack.' }));
+      }
+    } catch (er) { toast(errText(er), true); } finally { busy(false); }
+  }
+  async function loadPack(file) {
+    busy('Reading pack…');
+    try {
+      const res = await P.validatePack(file, {});
+      if (!res.manifest) throw new Error('not a valid pack (' + res.findings.map(P.findingText).join('; ') + ')');
+      const fam = res.manifest.game && res.manifest.game.family;
+      const g = fam === 'line-of-contact' ? 'loc' : fam === 'steel-battalion' ? 'sb' : (S.game || await askGame());
+      const Z = globalThis.SBTS.zip;
+      const zr = await new Z.ZipReader(file).open();
+      let n = 0, skipped = 0;
+      for (const e of res.entries) {
+        if (!e || !P.HASH_RE.test(e.hash || '')) continue;
+        for (const slot of SLOTS) {
+          const v = e.variants && e.variants[slot];
+          if (!v || typeof v.file !== 'string' || !zr.has(v.file)) continue;
+          try {
+            const img = DDS.decodeDDSLevel0(await zr.read(v.file));
+            await putVariant(g, e.hash, slot, img.data, img.w, img.h, { kind: e.kind || 'manual', derived: false, source: 'from pack', fmt: ['RGBA8', 'BC1', 'BC3'].indexOf(v.fmt) >= 0 ? v.fmt : 'auto' });
+            n++;
+          } catch (er) { skipped++; }
+          busy('Reading pack… ' + n, undefined);
+          await tick();
+        }
+        S.sel[g].add(e.hash);
+        if (e.category && P.CATEGORIES.indexOf(e.category) >= 0) {
+          const nt = ST.Notes.get(g, e.hash);
+          if (!nt.category) { nt.category = e.category === 'effect' ? 'effects' : e.category; ST.Notes.set(g, e.hash, nt); }
+        }
+      }
+      saveSel(g);
+      const m = res.manifest;
+      ST.Prefs.set('form', { name: m.name, author: m.author, id: m.id, version: m.version, license: m.license, description: m.description || '',
+        priority: (res.entries[0] && res.entries[0].priority) || 'normal' });
+      busy(false);
+      if (S.game === g) applyFilters();
+      toast('Loaded ' + n + ' images from ' + file.name + ' into ' + GAME_NAME[g] + (skipped ? ' (' + skipped + ' not readable, e.g. BC7)' : '') + '.');
+    } catch (er) { busy(false); toast('Could not load the pack: ' + errText(er), true); }
+  }
+
+  // ---------------------------------------------------------------- wiring
+  function wire() {
+    $('ver').textContent = 'v' + P.TOOL_VERSION;
+    $('btnOpen').addEventListener('click', async () => {
+      if (window.showDirectoryPicker) {
+        try {
+          const h = await window.showDirectoryPicker({ id: 'sbts-dump', mode: 'read' });
+          try { await ST.Handles.put('last', h); } catch (e) { /* optional */ }
+          await loadFromHandle(h);
+        } catch (e) { if (e && e.name !== 'AbortError') $('dirInput').click(); }
+      } else $('dirInput').click();
+    });
+    $('dirInput').addEventListener('change', (ev) => { if (ev.target.files.length) loadFromFileList(Array.from(ev.target.files)); ev.target.value = ''; });
+    $('btnReopen').addEventListener('click', async () => {
+      try {
+        const h = await ST.Handles.get('last');
+        if (!h) return;
+        if ((await h.requestPermission({ mode: 'read' })) !== 'granted') return;
+        await loadFromHandle(h);
+      } catch (e) { toast(errText(e), true); }
+    });
+    for (const id of ['fSearch', 'fSize', 'fAlpha', 'fState', 'fSort']) $(id).addEventListener(id === 'fSearch' ? 'input' : 'change', applyFilters);
+    $('btnSelVisible').addEventListener('click', () => {
+      const s = S.sel[S.game];
+      if (!s) return;
+      for (const e of S.filtered) if (!e.cpu) s.add(e.hash);
+      saveSel(S.game); applyFilters();
+    });
+    $('btnSelNone').addEventListener('click', () => { if (!S.game) return; S.sel[S.game].clear(); saveSel(S.game); applyFilters(); });
+    // detail
+    $('dClose').addEventListener('click', () => dlg.close());
+    $('dPrev').addEventListener('click', () => step(-1));
+    $('dNext').addEventListener('click', () => step(1));
+    dlg.addEventListener('keydown', (ev) => {
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+      if (ev.key === 'ArrowLeft') step(-1);
+      if (ev.key === 'ArrowRight') step(1);
+    });
+    $('dSel').addEventListener('change', () => { const e = curEntry(); if (e) toggleSel(e.hash, $('dSel').checked); });
+    $('dZoom').addEventListener('change', applyZoom);
+    $('dDark').addEventListener('change', applyZoom);
+    $('dCompressed').addEventListener('change', renderDetail);
+    $('dCat').addEventListener('change', () => {
+      const e = curEntry();
+      if (!e) return;
+      const n = ST.Notes.get(S.game, e.hash);
+      n.category = $('dCat').value === e.category ? '' : $('dCat').value;
+      ST.Notes.set(S.game, e.hash, n);
+      refreshCard(e.hash);
+    });
+    $('dTags').addEventListener('change', saveNotes);
+    $('dNote').addEventListener('change', saveNotes);
+    for (const p of dlg.querySelectorAll('.panel')) {
+      const slot = p.dataset.slot;
+      for (const c of p.querySelectorAll('[data-act]')) {
+        const act = c.dataset.act;
+        if (c.tagName === 'SELECT') c.addEventListener('change', () => slotAction(slot, act, c.value));
+        else c.addEventListener('click', () => slotAction(slot, act));
+      }
+      if (slot === 'orig') continue;
+      p.addEventListener('dragover', (ev) => { ev.preventDefault(); p.classList.add('drop'); });
+      p.addEventListener('dragleave', () => p.classList.remove('drop'));
+      p.addEventListener('drop', async (ev) => {
+        ev.preventDefault(); p.classList.remove('drop');
+        const f = ev.dataTransfer.files[0];
+        const e = curEntry();
+        if (f && e && !e.cpu) importSlot(slot, new Uint8Array(await f.arrayBuffer()));
+      });
+    }
+    $('slotInput').addEventListener('change', async (ev) => {
+      const f = ev.target.files[0];
+      const slot = ev.target.dataset.slot;
+      ev.target.value = '';
+      if (f && slot) importSlot(slot, new Uint8Array(await f.arrayBuffer()));
+    });
+    // sync scrolling between panels (pixel views)
+    const views = Array.from(dlg.querySelectorAll('.view'));
+    let syncing = false;
+    for (const v of views) {
+      v.addEventListener('scroll', () => {
+        if (syncing) return;
+        syncing = true;
+        const fx = v.scrollLeft / Math.max(1, v.scrollWidth - v.clientWidth), fy = v.scrollTop / Math.max(1, v.scrollHeight - v.clientHeight);
+        for (const o of views) if (o !== v) { o.scrollLeft = fx * (o.scrollWidth - o.clientWidth); o.scrollTop = fy * (o.scrollHeight - o.clientHeight); }
+        requestAnimationFrame(() => { syncing = false; });
+      });
+    }
+    // build
+    $('btnBuild').addEventListener('click', openBuild);
+    $('buildForm').addEventListener('submit', doBuild);
+    $('bCancel').addEventListener('click', (ev) => { ev.preventDefault(); $('buildDlg').close(); });
+    $('bScope').addEventListener('change', updateBuildSummary);
+    $('bLicense').addEventListener('change', () => { $('bLicenseCustom').disabled = $('bLicense').value !== 'custom'; });
+    const autoId = () => { if (!$('bId').dataset.touched) $('bId').value = P.makeId($('bAuthor').value, $('bName').value); };
+    $('bName').addEventListener('input', autoId);
+    $('bAuthor').addEventListener('input', autoId);
+    $('bId').addEventListener('input', () => { $('bId').dataset.touched = '1'; });
+    $('bCompress').value = ST.Prefs.get('compress', 'bc');
+    $('bCompress').addEventListener('change', () => ST.Prefs.set('compress', $('bCompress').value));
+    // check / load
+    $('btnCheck').addEventListener('click', () => { $('cGame').value = S.game || 'sb'; $('cResult').textContent = ''; $('checkDlg').showModal(); });
+    $('cPick').addEventListener('click', () => $('cInput').click());
+    $('cInput').addEventListener('change', (ev) => { const fs = Array.from(ev.target.files); ev.target.value = ''; if (fs.length) checkFiles(fs); });
+    $('cClose').addEventListener('click', () => $('checkDlg').close());
+    $('btnLoadPack').addEventListener('click', () => $('loadPackInput').click());
+    $('loadPackInput').addEventListener('change', (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) loadPack(f); });
+    // notes, help, clear
+    $('btnNotesExport').addEventListener('click', () => download(new Blob([ST.Notes.exportJson()], { type: 'application/json' }), 'texture-notes.json'));
+    $('btnNotesImport').addEventListener('click', () => $('notesInput').click());
+    $('notesInput').addEventListener('change', async (ev) => {
+      const f = ev.target.files[0];
+      ev.target.value = '';
+      if (!f) return;
+      try { toast('Imported notes for ' + ST.Notes.importJson(await f.text()) + ' textures.'); applyFilters(); } catch (er) { toast(errText(er), true); }
+    });
+    $('btnClearWork').addEventListener('click', async () => {
+      if (!S.game || !confirm('Remove all your 2×/4× images for ' + GAME_NAME[S.game] + ' from this browser?')) return;
+      await ST.Variants.clearGame(S.game);
+      for (const k of Object.keys(S.vmeta)) if (k.startsWith(S.game + ':')) delete S.vmeta[k];
+      saveVmeta(); S.cache.clear(); applyFilters();
+    });
+    const help = (ev) => { if (ev) ev.preventDefault(); $('helpDlg').showModal(); };
+    $('btnHelp').addEventListener('click', help);
+    $('lnkHelp').addEventListener('click', help);
+    $('hClose').addEventListener('click', () => $('helpDlg').close());
+    for (const d of document.querySelectorAll('details.menu')) d.addEventListener('click', (ev) => { if (ev.target.tagName === 'BUTTON') d.open = false; });
+    // filters from last time
+    const f = ST.Prefs.get('filters', {});
+    if (f.q) $('fSearch').value = f.q;
+    if (f.alpha) $('fAlpha').value = f.alpha;
+    if (f.state) $('fState').value = f.state;
+    if (f.sort) $('fSort').value = f.sort;
+  }
+
+  async function start() {
+    wire();
+    await reconcile();
+    try {
+      const h = window.showDirectoryPicker ? await ST.Handles.get('last') : null;
+      if (h) { $('btnReopen').hidden = false; $('btnReopen').textContent = 'Reopen "' + h.name + '"'; }
+    } catch (e) { /* no stored handle */ }
+  }
+  globalThis.SBTS.app = { state: S };
+  start();
+})();

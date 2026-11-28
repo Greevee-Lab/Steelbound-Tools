@@ -1,0 +1,29 @@
+name: Idea
+description: Suggest an improvement or a new tool.
+title: "[Idea] "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Tool
+      options:
+        - Texture Studio
+        - A new tool
+        - Other / repository
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Your idea
+      description: What would you like to do, and why would it help?
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I did not attach game files, dumps, textures from the game or packs that contain them.
+          required: true
