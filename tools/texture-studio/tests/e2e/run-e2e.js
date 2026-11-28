@@ -230,6 +230,16 @@ async function main() {
     step('check packs: SB green, LoC pack red for SB', vs === 'GREEN,RED', { verdicts: vs });
     await sleep(300);
     await shot('shot_check.png');
+    await ev('document.getElementById("cClose").click()');
+
+    // ---- continue later: remove all SB images, load the pack back into the workspace
+    await ev('document.querySelector(\'#gameTabs button[data-game="sb"]\').click()');
+    await ev('document.getElementById("btnClearWork").click()');
+    await until('!Object.keys(SBTS.app.state.vmeta).some((k) => k.startsWith("sb:"))', 'clear work');
+    await setFiles('#loadPackInput', [sbPack]);
+    await until('Object.keys(SBTS.app.state.vmeta).filter((k) => k.startsWith("sb:")).length === 3', 'load pack back');
+    const back = await vmeta('sb', H('cockpit-panel-a'), 'x4');
+    step('pack loaded back into the workspace', back && back.w === 256 && back.source === 'from pack', { meta: back });
     summary.packs = { sb: sbPack, loc: locPack };
   } catch (e) {
     let ctx = null;

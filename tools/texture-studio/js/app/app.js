@@ -699,7 +699,7 @@
           if (!v || typeof v.file !== 'string' || !zr.has(v.file)) continue;
           try {
             const img = DDS.decodeDDSLevel0(await zr.read(v.file));
-            await putVariant(g, e.hash, slot, img.data, img.w, img.h, { kind: e.kind || 'manual', derived: false, source: 'from pack', fmt: ['RGBA8', 'BC1', 'BC3'].indexOf(v.fmt) >= 0 ? v.fmt : 'auto' });
+            await putVariant(g, e.hash, slot, img.data, img.w, img.h, { kind: e.kind || 'manual', derived: e.kind === 'mixed' || e.kind === 'ai', source: 'from pack', fmt: ['RGBA8', 'BC1', 'BC3'].indexOf(v.fmt) >= 0 ? v.fmt : 'auto' });
             n++;
           } catch (er) { skipped++; }
           busy('Reading pack… ' + n, undefined);
