@@ -111,11 +111,11 @@
       <div class="pacts">
         <button data-act="import">Import PNG…</button>
         <select data-act="scale" title="Sharp scale the original (classic pixel methods, no AI)">
-          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option>
+          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option><option value="crisp">Keep text crisp (text, HUD)</option>
         </select>
         <button data-act="from4">From 4×</button>
         <select data-act="fmt" title="Format in the pack"><option value="auto">auto</option><option value="RGBA8">RGBA8 lossless</option><option value="BC1">BC1</option><option value="BC3">BC3</option></select>
-        <select data-act="alpha" title="Transparency"><option value="">alpha…</option><option value="copy">use original alpha</option><option value="drop">make opaque</option></select>
+        <select data-act="alpha" title="Transparency"><option value="">alpha…</option><option value="copy">use original alpha</option><option value="drop">make opaque</option><option value="smooth">smooth alpha edges</option></select>
         <button data-act="savepng">Save PNG</button>
         <button data-act="remove" class="danger">Remove</button>
       </div>
@@ -127,10 +127,10 @@
       <div class="pacts">
         <button data-act="import">Import PNG…</button>
         <select data-act="scale" title="Sharp scale the original (classic pixel methods, no AI)">
-          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option>
+          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option><option value="crisp">Keep text crisp (text, HUD)</option>
         </select>
         <select data-act="fmt" title="Format in the pack"><option value="auto">auto</option><option value="RGBA8">RGBA8 lossless</option><option value="BC1">BC1</option><option value="BC3">BC3</option></select>
-        <select data-act="alpha" title="Transparency"><option value="">alpha…</option><option value="copy">use original alpha</option><option value="drop">make opaque</option></select>
+        <select data-act="alpha" title="Transparency"><option value="">alpha…</option><option value="copy">use original alpha</option><option value="drop">make opaque</option><option value="smooth">smooth alpha edges</option></select>
         <button data-act="savepng">Save PNG</button>
         <button data-act="remove" class="danger">Remove</button>
       </div>
@@ -173,6 +173,7 @@
     <label class="field"><span>Description</span><textarea id="bDesc" rows="2" maxlength="500"></textarea></label>
     <p id="bSummary" class="summary"></p>
     <p id="bDerived" class="warn" hidden></p>
+    <p id="bHud" class="warn" hidden></p>
     <div class="actions"><button id="bGo" class="primary" value="default">Build &amp; download</button><button id="bCancel" value="cancel" formnovalidate>Close</button></div>
   </form>
   <div id="bResult" hidden></div>
@@ -207,6 +208,7 @@ remaster_dir=D:/SteelboundTextures</pre>
     <h3>2. Work on textures</h3>
     <p>Open the folder here. Click a texture: the original is on the left, your 2× and 4× versions on the right. A 2× image must be exactly twice the original size, 4× four times. Other sizes with the same shape are resized for you. Textures marked <i>Not replaceable</i> are written by the game while it runs (movies, text layers); the game never swaps them.</p>
     <p><b>Sharp scale</b> creates a starting point from the original with classic pixel methods (no AI). Export it with <b>Save PNG</b>, paint over it in any image editor and import it again. Scaled originals are still the game's artwork: keep packs made only from them for yourself.</p>
+    <p>For text and HUD use <i>Keep text crisp</i>; for cut-out icons with hard edges use <i>alpha… › smooth alpha edges</i>. Save such textures as BC3 (or RGBA8): BC1 only keeps hard 1-bit edges.</p>
     <p>Optional: you can upscale with an external AI tool of your choice and import the result as PNG. Nothing like that is bundled here.</p>
     <h3>3. Build and install</h3>
     <p>Tick <b>in pack</b> for the textures you want (or filter, for example <i>Cockpit</i>, and use <b>Select shown</b>), then <b>Build pack…</b>. The pack is checked right away with the launcher's rules. In the launcher open <b>Packs</b>, use <b>+ Add pack…</b> or drop the file onto the window, and pick the texture detail 2× or 4×.</p>

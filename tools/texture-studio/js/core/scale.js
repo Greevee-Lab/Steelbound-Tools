@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // scale.js - classic pixel scaling, no AI: nearest neighbour, Scale2x (EPX,
 // keeps hard edges of pixel art and text), Catmull-Rom bicubic (smooth
-// surfaces) and area averaging (shrinking). Straight RGBA8 in and out;
+// surfaces), area averaging (shrinking), "crisp" (edge-preserving upscale for
+// text and HUD) and smoothAlpha (soft alpha edge from 1-bit alpha). Straight RGBA8 in and out;
 // bicubic/area work on premultiplied colour so transparent pixels do not bleed.
 (function () {
   'use strict';
 
-  const METHODS = ['nearest', 'scale2x', 'bicubic'];
+  const METHODS = ['nearest', 'scale2x', 'bicubic', 'crisp'];
 
   function aligned(src) { return (src.byteOffset % 4) ? new Uint8Array(src) : src; }
 
@@ -130,6 +131,7 @@
       return d;
     }
     if (method === 'bicubic') return resample(src, w, h, w * factor, h * factor, 'cubic');
+    if (method === 'crisp') return crispUpscale(src, w, h, factor, 1);
     return nearest(src, w, h, w * factor, h * factor);
   }
 
@@ -159,7 +161,222 @@
     return out;
   }
 
-  const api = { METHODS, nearest, scale2x, upscale, resize, copyAlpha, dropAlpha };
+  // ---------------------------------------------------------------- crisp text / HUD
+  // Bleed the colour of texels with alpha > 0 into fully transparent
+  // neighbours (alpha stays). Otherwise filters and new half-transparent edge
+  // texels pull in the (arbitrary, often black) colour of transparent texels.
+  // Returns straight RGBA as Float32Array.
+  function bleed(src, w, h, passes) {
+    const n = w * h, out = Float32Array.from(src);
+    let have = new Uint8Array(n), cntHave = 0;
+    for (let i = 0; i < n; i++) if (src[i * 4 + 3] > 0) { have[i] = 1; cntHave++; }
+    if (cntHave === n || cntHave === 0) return out;
+    passes = passes || 4;
+    for (let p = 0; p < passes; p++) {
+      const next = new Uint8Array(have);
+      let added = 0;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (have[i]) continue;
+          let r = 0, g = 0, b = 0, c = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            const yy = y + dy;
+            if (yy < 0 || yy >= h) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              const xx = x + dx;
+              if ((!dx && !dy) || xx < 0 || xx >= w) continue;
+              const j = yy * w + xx;
+              if (!have[j]) continue;
+              r += out[j * 4]; g += out[j * 4 + 1]; b += out[j * 4 + 2]; c++;
+            }
+          }
+          if (c) { out[i * 4] = r / c; out[i * 4 + 1] = g / c; out[i * 4 + 2] = b / c; next[i] = 1; added++; }
+        }
+      }
+      if (!added) break;
+      have = next;
+    }
+    return out;
+  }
+
+  // Per output index along one axis: 4 Catmull-Rom taps (clamped indices,
+  // normalised weights) and the two neighbouring source texels (lo/hi).
+  function axisTaps(n, no) {
+    const f = no / n, idx = new Int32Array(no * 4), wt = new Float32Array(no * 4), nb = new Int32Array(no * 2);
+    for (let o = 0; o < no; o++) {
+      const c = (o + 0.5) / f - 0.5, b = Math.floor(c);
+      let sum = 0;
+      for (let k = 0; k < 4; k++) { const v = cubic(c - (b - 1 + k)); wt[o * 4 + k] = v; sum += v; }
+      for (let k = 0; k < 4; k++) { wt[o * 4 + k] /= sum; idx[o * 4 + k] = Math.min(n - 1, Math.max(0, b - 1 + k)); }
+      nb[o * 2] = Math.min(n - 1, Math.max(0, b)); nb[o * 2 + 1] = Math.min(n - 1, Math.max(0, b + 1));
+    }
+    return { idx, wt, nb };
+  }
+
+  const EDGE_PX = 1.25; // width of an edge in the output image (pixels)
+  const ramp = (t, g) => { const v = (t - 0.5) * g + 0.5; return v < 0 ? 0 : (v > 1 ? 1 : v); };
+  const luma = (r, g, b) => r * 0.299 + g * 0.587 + b * 0.114;
+
+  // Sharp, edge-preserving upscale for text and HUD (integer factor >= 2).
+  // Catmull-Rom on bled colours gives round contours instead of pixel stairs;
+  // then each output value is pulled onto a narrow edge (~1.25 output px) with
+  // a contrast ramp inside the min..max range of its 2x2 source texels. Luma
+  // drives one ramp along the dark->bright colour axis of that neighbourhood
+  // (no colour fringes), alpha has its own ramp. Flat areas stay unchanged and
+  // nothing leaves the local range (no halos). strength 0 = plain bicubic.
+  function crispUpscale(src, w, h, factor, strength) {
+    const s = strength === undefined ? 1 : Math.max(0, +strength);
+    const mix = Math.min(1, s), nw = w * factor, nh = h * factor;
+    const g = Math.max(1, 1 + (factor / EDGE_PX - 1) * s);
+    const bl = bleed(src, w, h, 4);
+    const lum = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) lum[i] = luma(bl[i * 4], bl[i * 4 + 1], bl[i * 4 + 2]);
+    const ax = axisTaps(w, nw), ay = axisTaps(h, nh);
+    // horizontal pass: h x nw x 4
+    const tmp = new Float32Array(h * nw * 4);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < nw; x++) {
+        let r = 0, gg = 0, b = 0, a = 0;
+        for (let k = 0; k < 4; k++) {
+          const si = (row + ax.idx[x * 4 + k]) * 4, wt = ax.wt[x * 4 + k];
+          r += bl[si] * wt; gg += bl[si + 1] * wt; b += bl[si + 2] * wt; a += bl[si + 3] * wt;
+        }
+        const o = (y * nw + x) * 4;
+        tmp[o] = r; tmp[o + 1] = gg; tmp[o + 2] = b; tmp[o + 3] = a;
+      }
+    }
+    const out = new Uint8Array(nw * nh * 4);
+    const q = new Int32Array(4), bic = new Float32Array(4), res = new Float32Array(4);
+    for (let oy = 0; oy < nh; oy++) {
+      const t0 = ay.idx[oy * 4] * nw * 4, t1 = ay.idx[oy * 4 + 1] * nw * 4, t2 = ay.idx[oy * 4 + 2] * nw * 4, t3 = ay.idx[oy * 4 + 3] * nw * 4;
+      const w0 = ay.wt[oy * 4], w1 = ay.wt[oy * 4 + 1], w2 = ay.wt[oy * 4 + 2], w3 = ay.wt[oy * 4 + 3];
+      const y0 = ay.nb[oy * 2] * w, y1 = ay.nb[oy * 2 + 1] * w;
+      for (let ox = 0; ox < nw; ox++) {
+        const xo = ox * 4;
+        for (let c = 0; c < 4; c++) bic[c] = tmp[t0 + xo + c] * w0 + tmp[t1 + xo + c] * w1 + tmp[t2 + xo + c] * w2 + tmp[t3 + xo + c] * w3;
+        const x0 = ax.nb[ox * 2], x1 = ax.nb[ox * 2 + 1];
+        q[0] = y0 + x0; q[1] = y0 + x1; q[2] = y1 + x0; q[3] = y1 + x1;
+        // colour: luma range of the 2x2 neighbourhood (first min / first max)
+        let lo = lum[q[0]], hi = lo, ilo = 0, ihi = 0;
+        for (let k = 1; k < 4; k++) {
+          const v = lum[q[k]];
+          if (v < lo) { lo = v; ilo = k; }
+          if (v > hi) { hi = v; ihi = k; }
+        }
+        const span = hi - lo;
+        if (span > 1) {
+          const tn = ramp((luma(bic[0], bic[1], bic[2]) - lo) / span, g);
+          const cl = q[ilo] * 4, ch = q[ihi] * 4;
+          for (let c = 0; c < 3; c++) {
+            const sharp = bl[cl + c] + (bl[ch + c] - bl[cl + c]) * tn;
+            res[c] = bic[c] + (sharp - bic[c]) * mix;
+          }
+        } else {
+          for (let c = 0; c < 3; c++) res[c] = bic[c];
+        }
+        // alpha: own ramp in the local alpha range
+        let alo = bl[q[0] * 4 + 3], ahi = alo;
+        for (let k = 1; k < 4; k++) { const v = bl[q[k] * 4 + 3]; if (v < alo) alo = v; if (v > ahi) ahi = v; }
+        const aspan = ahi - alo;
+        if (aspan > 1) {
+          const sharp = alo + aspan * ramp((bic[3] - alo) / aspan, g);
+          res[3] = bic[3] + (sharp - bic[3]) * mix;
+        } else res[3] = bic[3];
+        // keep every channel inside its local 2x2 range (flat areas exact, no ringing)
+        const o = (oy * nw + ox) * 4;
+        for (let c = 0; c < 4; c++) {
+          let mn = bl[q[0] * 4 + c], mx = mn;
+          for (let k = 1; k < 4; k++) { const v = bl[q[k] * 4 + c]; if (v < mn) mn = v; if (v > mx) mx = v; }
+          let v = res[c];
+          if (s > 0) v = v < mn ? mn : (v > mx ? mx : v);
+          v = Math.round(v);
+          out[o + c] = v < 0 ? 0 : (v > 255 ? 255 : v);
+        }
+      }
+    }
+    return out;
+  }
+
+  // Separable gaussian blur of a single channel (edge mode: nearest texel).
+  function gaussBlur(a, w, h, sigma) {
+    const r = Math.floor(4 * sigma + 0.5), k = new Float32Array(2 * r + 1);
+    let sum = 0;
+    for (let i = -r; i <= r; i++) { k[i + r] = Math.exp(-0.5 * i * i / (sigma * sigma)); sum += k[i + r]; }
+    for (let i = 0; i < k.length; i++) k[i] /= sum;
+    const t = new Float32Array(w * h), out = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let v = 0;
+        for (let i = -r; i <= r; i++) v += a[y * w + Math.min(w - 1, Math.max(0, x + i))] * k[i + r];
+        t[y * w + x] = v;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let v = 0;
+        for (let i = -r; i <= r; i++) v += t[Math.min(h - 1, Math.max(0, y + i)) * w + x] * k[i + r];
+        out[y * w + x] = v;
+      }
+    }
+    return out;
+  }
+
+  // Soft alpha edge from hard (1-bit) alpha, same size. radius ~ edge width in
+  // pixels (0.5..3). Colours are bled into transparent texels, alpha is
+  // blurred lightly (gaussian, sigma = 0.5 * radius) and ramped back to an
+  // edge of ~radius pixels around the 0.5 threshold, so the edge stays where
+  // it was while the stairs get smoothed. Only texels near an edge change.
+  // Needs 8-bit alpha in the pack: BC3 (or RGBA8), not BC1.
+  function smoothAlpha(src, w, h, radius) {
+    const rad = radius === undefined ? 1 : Math.max(0.1, +radius);
+    const n = w * h, bl = bleed(src, w, h, 4);
+    const a = new Float32Array(n);
+    for (let i = 0; i < n; i++) a[i] = src[i * 4 + 3] / 255;
+    const sig = Math.max(0.25, 0.5 * rad);
+    const blur = gaussBlur(a, w, h, sig);
+    // a gaussian step edge is ~2.5 sigma wide; ramp back to ~radius pixels
+    const g = Math.max(1, 2.5 * sig / Math.max(0.5, rad));
+    // texels near an edge: 3x3 min != max, then dilated (4-neighbour cross)
+    let near = new Uint8Array(n);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let mn = 2, mx = -1;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = Math.min(h - 1, Math.max(0, y + dy));
+          for (let dx = -1; dx <= 1; dx++) {
+            const v = a[yy * w + Math.min(w - 1, Math.max(0, x + dx))];
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+          }
+        }
+        near[y * w + x] = mn !== mx ? 1 : 0;
+      }
+    }
+    for (let it = Math.max(1, Math.ceil(rad)); it > 0; it--) {
+      const nx = new Uint8Array(near);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (near[i]) continue;
+          if ((x > 0 && near[i - 1]) || (x < w - 1 && near[i + 1]) || (y > 0 && near[i - w]) || (y < h - 1 && near[i + w])) nx[i] = 1;
+        }
+      }
+      near = nx;
+    }
+    const out = new Uint8Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < 3; c++) out[i * 4 + c] = Math.min(255, Math.max(0, Math.round(bl[i * 4 + c])));
+      if (near[i]) {
+        const v = (blur[i] - 0.5) * g + 0.5;
+        out[i * 4 + 3] = Math.round(255 * (v < 0 ? 0 : (v > 1 ? 1 : v)));
+      } else out[i * 4 + 3] = src[i * 4 + 3];
+    }
+    return out;
+  }
+
+  const api = { METHODS, nearest, scale2x, upscale, resize, copyAlpha, dropAlpha, bleed, crispUpscale, smoothAlpha };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else { globalThis.SBTS = globalThis.SBTS || {}; globalThis.SBTS.scale = api; }
 })();

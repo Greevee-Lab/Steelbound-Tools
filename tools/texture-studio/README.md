@@ -87,12 +87,15 @@ the panels scroll together.
   - *Nearest*: blocky, every original pixel becomes a 2×2 or 4×4 block.
   - *Scale2x*: keeps hard edges of text, lines and pixel art smooth.
   - *Bicubic*: smooth surfaces.
+  - *Keep text crisp*: sharp, edge-preserving scaling for text and HUD –
+    round contours instead of pixel stairs, no blur, no halos (see below).
 - **From 4×** makes the 2× image from your 4× image.
 - **Save PNG** exports a slot (or the original) to paint over it in any
   image editor; import it again when you are done.
 - **alpha…**: *use original alpha* copies the transparency of the original
   (useful when an editor or upscaler dropped it); *make opaque* removes
-  transparency.
+  transparency; *smooth alpha edges* turns hard cut-out edges (only fully
+  transparent or fully opaque pixels) into a soft edge of about one pixel.
 - **Format**: *auto* uses the pack setting (compressed BC1 without
   transparency, BC3 with transparency – or lossless RGBA8). You can force
   RGBA8 for sharp text and HUD textures. **Show compressed result** previews
@@ -141,6 +144,27 @@ Green means the launcher accepts it.
 A pack is made for one game: a Line of Contact pack is rejected for Steel
 Battalion and the other way round. Texture packs count as *Experimental* in
 the launcher.
+
+## Crisp HUD and text
+
+Text, gauges and HUD icons look pixelated when they are only scaled up with
+*Nearest* or blurry with *Bicubic*. For these textures:
+
+- Use **Sharp scale… › Keep text crisp** for text and HUD. It rounds the
+  pixel stairs of letters and lines but keeps every edge about one pixel
+  wide; flat areas stay exactly as they are and no light or dark halos
+  appear around the edges. It is a good base to paint over.
+- Use **alpha… › smooth alpha edges** for cut-out icons and letters whose
+  transparency is hard (on/off). The outline stays where it is, the stairs
+  along it become a soft edge.
+- Choose **BC3** (or **RGBA8**) for HUD and text textures. BC1 keeps only
+  hard on/off transparency, so soft edges turn back into stairs. *auto* picks
+  BC3 as soon as an image has soft transparency; the studio shows a hint in
+  the slot and when building if a HUD or text texture would end up as BC1.
+
+From the next Steelbound version on, the game filters pack textures smoothly
+(linear filtering with mip levels), so crisp 2× and 4× images stay clean in
+the game instead of looking blocky.
 
 ## Check packs
 

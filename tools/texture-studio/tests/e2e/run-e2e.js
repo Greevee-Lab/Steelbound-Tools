@@ -163,8 +163,28 @@ async function main() {
     step('same shape, other size is resized', mg.w === 128 && /Resized/.test(mg.note), { meta: mg });
     // HUD font gets a 2x too, but will not be selected (cockpit-only pack)
     await openCard(H('hud-font'));
-    await ev('(() => { const s = document.querySelector(\'.panel[data-slot="x2"] [data-act=scale]\'); s.value = "nearest"; s.dispatchEvent(new Event("change")); })()');
+    const pick = (slot, act, v) => ev('(() => { const s = document.querySelector(\'.panel[data-slot="' + slot + '"] [data-act=' + act + ']\'); s.value = "' + v + '"; s.dispatchEvent(new Event("change")); })()');
+    await pick('x2', 'scale', 'crisp');
     await until('!!SBTS.app.state.vmeta["sb:' + H('hud-font') + ':x2"]', 'hud x2');
+    const mh = await vmeta('sb', H('hud-font'), 'x2');
+    // forced BC1 on a HUD texture with soft alpha: hint in the slot
+    await pick('x2', 'fmt', 'BC1');
+    await until('/Use BC3 for HUD\\/text/.test(document.querySelector(\'.panel[data-slot="x2"] .pwarn\').textContent)', 'hud hint');
+    await pick('x2', 'fmt', 'auto');
+    await until('!/Use BC3 for HUD/.test(document.querySelector(\'.panel[data-slot="x2"] .pwarn\').textContent)', 'hud hint gone');
+    // smooth alpha edges on a nearest-scaled 4x (hard 1-bit alpha)
+    await pick('x4', 'scale', 'nearest');
+    await until('!!SBTS.app.state.vmeta["sb:' + H('hud-font') + ':x4"]', 'hud x4');
+    const hard = await vmeta('sb', H('hud-font'), 'x4');
+    await pick('x4', 'alpha', 'smooth');
+    await until('/smoothed/.test((SBTS.app.state.vmeta["sb:' + H('hud-font') + ':x4"] || {}).note || "")', 'smooth alpha');
+    const soft = await vmeta('sb', H('hud-font'), 'x4');
+    const info4 = await ev('document.querySelector(\'.panel[data-slot="x4"] .pinfo\').textContent');
+    step('keep text crisp + smooth alpha edges: soft alpha resolves to BC3, BC1 hint for HUD',
+      mh.alpha === 'full' && mh.source === 'scaled: crisp' && hard.alpha === '1bit' && soft.alpha === 'full' && /BC3/.test(info4),
+      { x2: mh, x4: soft, info4 });
+    await pick('x2', 'fmt', 'BC1'); // stays forced: build hint check below (scope "all")
+    await sleep(300);
     await ev('document.getElementById("dClose").click()');
     // notes + tags
     await openCard(H('cockpit-panel-a'));
@@ -189,6 +209,11 @@ async function main() {
     const summ = await ev('document.getElementById("bSummary").textContent');
     const idv = await ev('document.getElementById("bId").value');
     step('build summary: cockpit only', /^2 textures, 3 images/.test(summ) && idv === 'tester.synthetic-cockpit', { summary: summ, id: idv });
+    const hudSel = await ev('document.getElementById("bHud").hidden');
+    await ev('(() => { const s = document.getElementById("bScope"); s.value = "all"; s.dispatchEvent(new Event("change")); })()');
+    const hudAll = await ev('document.getElementById("bHud").hidden ? "" : document.getElementById("bHud").textContent');
+    await ev('(() => { const s = document.getElementById("bScope"); s.value = "sel"; s.dispatchEvent(new Event("change")); })()');
+    step('build: BC3 hint for HUD/text with BC1 (non-blocking, counted)', hudSel === true && /^1 HUD\/text texture uses BC1/.test(hudAll) && /Use BC3/.test(hudAll), { hint: hudAll });
     await ev('document.getElementById("bGo").click()');
     await until('!document.getElementById("bResult").hidden', 'build result', 60000);
     const sbPack = await waitDownload(/^tester\.synthetic-cockpit-1\.0\.0\.sbpack$/);

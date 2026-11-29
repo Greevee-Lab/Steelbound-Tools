@@ -110,6 +110,14 @@
     if (mode === 'lossless') return 'RGBA8';
     return meta.alpha === 'none' ? 'BC1' : 'BC3';
   }
+  // HUD/text textures need soft alpha edges; BC1 keeps only hard 1-bit edges.
+  const HUD_HINT = 'Use BC3 for HUD/text: BC1 only keeps hard 1-bit edges.';
+  function looksHud(e) {
+    return /font|hud|menu|text/i.test(catOf(e) + ' ' + (e.category || '')) || e.draw2d > e.draw3d;
+  }
+  function hudBc1(e, m, mode) {
+    return !!m && looksHud(e) && fmtFor(m, mode) === 'BC1' && (e.alphaKind !== 'none' || m.alpha !== 'none');
+  }
   // Reconcile metadata with IndexedDB (e.g. after local storage was cleared).
   async function reconcile() {
     let keys = [];
@@ -472,6 +480,7 @@
       if (e.alphaKind === 'none' && m.alpha !== 'none') w.push('Your image has transparency, the original has none – the game may show holes. Use "make opaque" if unsure.');
       if (e.alphaKind !== 'none' && m.alpha === 'none') w.push('The original uses transparency, your image is fully opaque. "use original alpha" copies it.');
       if (fmt === 'BC1' && m.alpha !== 'none') w.push('BC1 drops transparency – choose BC3 or RGBA8.');
+      if (hudBc1(e, m, mode)) w.push(HUD_HINT);
       if (m.derived) w.push('Scaled from the original (game artwork) – keep such packs for yourself.');
       if (m.note) w.push(m.note);
       warn.textContent = w.join(' ') || 'OK – fits ' + e.w + ' × ' + e.h + ' × ' + FACTOR[slot] + '.';
@@ -537,8 +546,11 @@
         const v = await variantRGBA(g, e.hash, slot);
         let data;
         if (val === 'copy') { const o = await origRGBA(e); data = SC.copyAlpha(v.data, v.w, v.h, o.data, o.w, o.h); }
+        else if (val === 'smooth') { busy('Smoothing alpha edges…'); await tick(); data = SC.smoothAlpha(v.data, v.w, v.h, 1); }
         else data = SC.dropAlpha(v.data);
-        await putVariant(g, e.hash, slot, data, v.w, v.h, Object.assign({}, m, { note: val === 'copy' ? 'Alpha copied from the original.' : 'Made opaque.' }));
+        const note = val === 'copy' ? 'Alpha copied from the original.' : (val === 'smooth' ? 'Alpha edges smoothed – use BC3.' : 'Made opaque.');
+        // putVariant recomputes the alpha kind, so "auto" resolves to BC3 for soft alpha
+        await putVariant(g, e.hash, slot, data, v.w, v.h, Object.assign({}, m, { note }));
       } else if (act === 'savepng') {
         if (slot === 'orig') { const f = await G().src.getFile(e.file); download(f, e.hash + '.png'); return; }
         const v = await ST.Variants.get(g, e.hash, slot);
@@ -570,6 +582,13 @@
     const hashes = scope === 'all' ? g.entries.map((e) => e.hash) : Array.from(S.sel[S.game]);
     return hashes.map((h) => g.byHash.get(h)).filter((e) => e && !e.cpu && hasAny(S.game, e.hash));
   }
+  // Non-blocking hint: HUD/text textures with transparency that end up as BC1.
+  function hudCount(items, mode) {
+    return items.filter((e) => SLOTS.some((sl) => hudBc1(e, S.vmeta[vk(S.game, e.hash, sl)], mode))).length;
+  }
+  function hudText(n) {
+    return n + (n === 1 ? ' HUD/text texture uses' : ' HUD/text textures use') + ' BC1 with transparency. ' + HUD_HINT;
+  }
   function updateBuildSummary() {
     const g = G();
     if (!g) return;
@@ -584,6 +603,9 @@
     const derived = items.filter((e) => SLOTS.some((sl) => { const m = S.vmeta[vk(S.game, e.hash, sl)]; return m && m.derived; })).length;
     $('bDerived').hidden = !derived;
     $('bDerived').textContent = derived + ' of these textures are scaled originals (the game\'s artwork). Keep such a pack for yourself; share only packs with your own artwork.';
+    const hud = hudCount(items, $('bCompress').value || 'bc');
+    $('bHud').hidden = !hud;
+    $('bHud').textContent = hudText(hud);
     $('bGo').disabled = !items.length;
   }
   function openBuild() {
@@ -628,6 +650,7 @@
     if (errs.length) { toast(errs.join('; '), true); return; }
     ST.Prefs.set('form', { name: meta.name, author: meta.author, id: meta.id, version: meta.version, license: meta.license, description: meta.description, priority: $('bPriority').value });
     const mode = $('bCompress').value, prio = $('bPriority').value, g = S.game;
+    const hud = hudCount(scopeItems(), mode);
     const items = scopeItems().map((e) => {
       const variants = {};
       let derived = false;
@@ -650,6 +673,7 @@
       download(r.blob, name);
       const tips = el('div', {}, [
         el('p', { text: 'Saved as ' + name + ' (' + (r.blob.size / 1048576).toFixed(1) + ' MB, ' + r.manifest.entries.length + ' textures).' }),
+        ...(hud ? [el('p', { class: 'warn hudhint', text: 'Hint: ' + hudText(hud) })] : []),
         el('p', { class: 'muted', text: 'Install: Steelbound launcher › Packs › "+ Add pack…" (or drop the file onto the launcher), then choose texture detail 2× or 4×. Texture packs are Experimental in the launcher.' }),
         el('button', { text: 'Download again', onclick: () => download(r.blob, name) }),
       ]);
@@ -823,7 +847,7 @@
     $('bAuthor').addEventListener('input', autoId);
     $('bId').addEventListener('input', () => { $('bId').dataset.touched = '1'; });
     $('bCompress').value = ST.Prefs.get('compress', 'bc');
-    $('bCompress').addEventListener('change', () => ST.Prefs.set('compress', $('bCompress').value));
+    $('bCompress').addEventListener('change', () => { ST.Prefs.set('compress', $('bCompress').value); updateBuildSummary(); });
     // check / load
     $('btnCheck').addEventListener('click', () => { $('cGame').value = S.game || 'sb'; $('cResult').textContent = ''; $('checkDlg').showModal(); });
     $('cPick').addEventListener('click', () => $('cInput').click());
