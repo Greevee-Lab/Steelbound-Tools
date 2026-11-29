@@ -160,7 +160,7 @@
   function askGame(text) {
     return new Promise((resolve) => {
       const d = $('gameDlg');
-      if (text) $('gameDlgText').textContent = text;
+      $('gameDlgText').textContent = text || 'The folder does not say it. Steelbound writes Line of Contact dumps into a "loc" folder.';
       const done = (g) => { d.close(); resolve(g); };
       $('gSb').onclick = () => done('sb');
       $('gLoc').onclick = () => done('loc');

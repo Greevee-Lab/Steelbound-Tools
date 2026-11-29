@@ -185,3 +185,23 @@ test('category suggestions follow the container (and size rules for Line of Cont
   assert.equal(X.category('loc', 'bin/TEXTURE.bin', t(0x0C, 128, 128))[0], 'menu');
   assert.equal(X.category('sb', 'bin/other.bin', t(0x0C, 64, 64))[0], 'unknown');
 });
+
+test('command line: summary, index and comparison with a dump index', () => {
+  const os = require('os'), fs = require('fs'), path = require('path'), { execFileSync } = require('child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbts-cli-'));
+  try {
+    const g = SI.syntheticGame('sb');
+    const iso = path.join(dir, 'synthetic.iso'), idx = path.join(dir, 'index.json'), dump = path.join(dir, 'dump.json');
+    fs.writeFileSync(iso, g.image);
+    const ids = Array.from(new Set(g.expect.filter((e) => e.hash).map((e) => e.hash)));
+    // a made-up "dump": two IDs from the image and one runtime layer that is not in it
+    fs.writeFileSync(dump, JSON.stringify({ textures: [{ hash: ids[0], w: 64, h: 32, fmt: 'DXT1' }, { hash: ids[1], w: 32, h: 32, fmt: 'DXT3' },
+      { hash: 'ffffffffffffffff', w: 640, h: 480, fmt: 'LIN_A8R8G8B8', cpu: true }] }));
+    const out = execFileSync(process.execPath, [path.join(__dirname, '..', 'cli', 'image-index.js'), iso, '--out', idx, '--compare', dump]).toString();
+    assert.match(out, /game: sb \(xbe, title 43430002\)/);
+    assert.ok(out.includes('unique IDs: ' + ids.length + ' '), out);
+    assert.match(out, /compare: dump 3 {2}matched 2 \(66\.7 %\) {2}not in image 1/);
+    const j = JSON.parse(fs.readFileSync(idx, 'utf8'));
+    assert.deepEqual(j.textures.map((e) => e.hash).sort(), ids.sort());
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
