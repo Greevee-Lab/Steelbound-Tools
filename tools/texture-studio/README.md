@@ -153,7 +153,12 @@ Text, gauges and HUD icons look pixelated when they are only scaled up with
 - Use **Sharp scale… › Keep text crisp** for text and HUD. It rounds the
   pixel stairs of letters and lines but keeps every edge about one pixel
   wide; flat areas stay exactly as they are and no light or dark halos
-  appear around the edges. It is a good base to paint over.
+  appear around the edges. It is a good base to paint over. Fonts with
+  on/off transparency whose smoothing is baked into the colour (dark grey
+  pixels around light letters, made for a black background) are detected
+  automatically: those dark rim pixels become soft transparency first, so
+  the letters get a clean edge instead of a blotchy dark fringe. A
+  deliberate near-black outline is kept.
 - Use **alpha… › smooth alpha edges** for cut-out icons and letters whose
   transparency is hard (on/off). The outline stays where it is, the stairs
   along it become a soft edge.

@@ -131,7 +131,7 @@
       return d;
     }
     if (method === 'bicubic') return resample(src, w, h, w * factor, h * factor, 'cubic');
-    if (method === 'crisp') return crispUpscale(src, w, h, factor, 1);
+    if (method === 'crisp') return crispUpscale(src, w, h, factor, 1, 'auto');
     return nearest(src, w, h, w * factor, h * factor);
   }
 
@@ -225,7 +225,10 @@
   // drives one ramp along the dark->bright colour axis of that neighbourhood
   // (no colour fringes), alpha has its own ramp. Flat areas stay unchanged and
   // nothing leaves the local range (no halos). strength 0 = plain bicubic.
-  function crispUpscale(src, w, h, factor, strength) {
+  // coverage: true = glyphCoverage first, 'auto' = only if isBlackAAGlyph, false/undefined = never.
+  function crispUpscale(src, w, h, factor, strength, coverage) {
+    if (coverage === 'auto') coverage = isBlackAAGlyph(src, w, h);
+    if (coverage) src = glyphCoverage(src, w, h);
     const s = strength === undefined ? 1 : Math.max(0, +strength);
     const mix = Math.min(1, s), nw = w * factor, nh = h * factor;
     const g = Math.max(1, 1 + (factor / EDGE_PX - 1) * s);
@@ -294,6 +297,88 @@
           v = Math.round(v);
           out[o + c] = v < 0 ? 0 : (v > 255 ? 255 : v);
         }
+      }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- baked glyph anti-aliasing
+  // Fonts with 1-bit alpha whose anti-aliasing is baked into the colour
+  // against black (dark, opaque rim texels around light grey glyphs): the
+  // dark rim texels are really partial coverage. Without converting them,
+  // crisp turns them into blotchy dark fringes.
+  function coverageParts(src, w, h) {
+    const n = w * h, op = new Uint8Array(n), y = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      op[i] = src[i * 4 + 3] >= 128 ? 1 : 0;
+      y[i] = luma(src[i * 4], src[i * 4 + 1], src[i * 4 + 2]);
+    }
+    // distance class to the nearest transparent texel (Chebyshev, outside the image counts as opaque)
+    const rim = new Uint8Array(n), near = new Uint8Array(n);
+    for (let yy = 0; yy < h; yy++) {
+      for (let xx = 0; xx < w; xx++) {
+        const i = yy * w + xx;
+        if (!op[i]) continue;
+        for (let dy = -2; dy <= 2; dy++) {
+          const sy = yy + dy;
+          if (sy < 0 || sy >= h) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const sx = xx + dx;
+            if (sx < 0 || sx >= w || op[sy * w + sx]) continue;
+            near[i] = 1;
+            if (dy >= -1 && dy <= 1 && dx >= -1 && dx <= 1) rim[i] = 1;
+          }
+        }
+      }
+    }
+    return { op, y, rim, near };
+  }
+
+  function isBlackAAGlyph(src, w, h) {
+    const n = w * h;
+    let any0 = false, other = false;
+    for (let i = 0; i < n; i++) { const a = src[i * 4 + 3]; if (a === 0) any0 = true; else if (a !== 255) other = true; }
+    if (!any0 || other) return false; // only 1-bit alpha
+    const P = coverageParts(src, w, h);
+    let nr = 0, ni = 0, no = 0, sr = 0, si = 0, sc = 0;
+    for (let i = 0; i < n; i++) {
+      if (!P.op[i]) continue;
+      const r = src[i * 4], g = src[i * 4 + 1], b = src[i * 4 + 2];
+      sc += Math.max(r, g, b) - Math.min(r, g, b); no++;
+      if (P.rim[i]) { sr += P.y[i]; nr++; }
+      if (!P.near[i]) { si += P.y[i]; ni++; }
+    }
+    if (nr < 16 || ni < 16) return false;
+    // rim clearly darker on average but not near black (a near-black rim is a deliberate outline and stays)
+    const rm = sr / nr, im = si / ni;
+    return sc / no < 24 && rm > 0.3 * im && rm < 0.8 * im;
+  }
+
+  // Coverage = luma / brightest opaque texel in the 5x5 neighbourhood, only up
+  // to 2 texels from transparency and only where darker. Alpha = coverage,
+  // colour = colour / coverage. On black the image stays the same.
+  function glyphCoverage(src, w, h) {
+    const n = w * h, P = coverageParts(src, w, h), out = new Uint8Array(src);
+    for (let yy = 0; yy < h; yy++) {
+      for (let xx = 0; xx < w; xx++) {
+        const i = yy * w + xx;
+        if (!P.near[i]) continue;
+        let ref = 0;
+        for (let dy = -2; dy <= 2; dy++) {
+          const sy = yy + dy;
+          if (sy < 0 || sy >= h) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const sx = xx + dx, j = sy * w + sx;
+            if (sx < 0 || sx >= w || !P.op[j]) continue;
+            if (P.y[j] > ref) ref = P.y[j];
+          }
+        }
+        let cov = ref > 0 ? P.y[i] / Math.max(ref, 1e-6) : 1;
+        cov = cov < 0 ? 0 : (cov > 1 ? 1 : cov);
+        if (cov >= 1) continue;
+        const c = Math.max(cov, 1 / 255);
+        for (let k = 0; k < 3; k++) out[i * 4 + k] = Math.min(255, Math.round(Math.min(src[i * 4 + k] / c, 255)));
+        out[i * 4 + 3] = cov < 0.04 ? 0 : Math.round(cov * 255);
       }
     }
     return out;
@@ -376,7 +461,7 @@
     return out;
   }
 
-  const api = { METHODS, nearest, scale2x, upscale, resize, copyAlpha, dropAlpha, bleed, crispUpscale, smoothAlpha };
+  const api = { METHODS, nearest, scale2x, upscale, resize, copyAlpha, dropAlpha, bleed, crispUpscale, smoothAlpha, isBlackAAGlyph, glyphCoverage };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else { globalThis.SBTS = globalThis.SBTS || {}; globalThis.SBTS.scale = api; }
 })();

@@ -195,3 +195,49 @@ test('smoothAlpha: flat areas unchanged, soft edge, mask kept, edge colour, BC3 
   assert.ok(cnt(rt('BC3')) > 0, 'BC3 keeps soft alpha');
   assert.equal(cnt(rt('BC1')), 0, 'BC1 only hard alpha');
 });
+
+// Grey disc with 1-bit alpha and anti-aliasing baked into the colour against
+// black (dark opaque rim texels), like console menu fonts. outline = a
+// deliberate near-black 1-px outline instead.
+function aaDisc(n, r, outline) {
+  const ss = 8, d = new Uint8Array(n * n * 4);
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      let cov = 0, inner = 0;
+      for (let sy = 0; sy < ss; sy++) {
+        for (let sx = 0; sx < ss; sx++) {
+          const dx = x + (sx + 0.5) / ss - n / 2, dy = y + (sy + 0.5) / ss - n / 2, dd = Math.hypot(dx, dy);
+          if (dd < r) cov++;
+          if (dd < r - 1) inner++;
+        }
+      }
+      cov /= ss * ss; inner /= ss * ss;
+      if (cov <= 0.15) continue;
+      const v = outline ? (inner > 0.5 ? 200 : 12) : Math.round(200 * cov), o = (y * n + x) * 4;
+      d[o] = d[o + 1] = d[o + 2] = v; d[o + 3] = 255;
+    }
+  }
+  return d;
+}
+const overBg = (d, i, bg) => { const a = d[i * 4 + 3] / 255; return lum(d, i) * a + bg * (1 - a); };
+
+test('baked glyph anti-aliasing: detection, same look on black, no dark fringe', () => {
+  const n = 32, g = aaDisc(n, 10, false), o = aaDisc(n, 10, true);
+  assert.equal(S.isBlackAAGlyph(g, n, n), true, 'baked AA detected');
+  assert.equal(S.isBlackAAGlyph(o, n, n), false, 'deliberate outline kept');
+  assert.equal(S.isBlackAAGlyph(disc(n, n, 9.3), n, n), false, 'coloured glyph without dark rim');
+  const c = S.glyphCoverage(g, n, n);
+  let semi = 0;
+  for (let i = 0; i < n * n; i++) {
+    assert.ok(Math.abs(overBg(c, i, 0) - overBg(g, i, 0)) <= 2, 'same on black at ' + i);
+    if (c[i * 4 + 3] > 0 && c[i * 4 + 3] < 255) semi++;
+  }
+  assert.ok(semi > 20, 'rim became partial coverage');
+  const f = 4, nn = n * f, bg = 128;
+  const dark = (d) => { let k = 0; for (let i = 0; i < nn * nn; i++) if (overBg(d, i, bg) < bg - 24) k++; return k; };
+  const old = S.crispUpscale(g, n, n, f, 1, false), neu = S.upscale(g, n, n, f, 'crisp');
+  assert.ok(dark(old) > 40, 'without coverage: dark fringe ' + dark(old));
+  assert.ok(dark(neu) < dark(old) / 4, 'with coverage: ' + dark(neu) + ' vs ' + dark(old));
+  const a = S.upscale(o, n, n, f, 'crisp'), b = S.crispUpscale(o, n, n, f, 1, false);
+  assert.ok(a.every((v, i) => v === b[i]), 'outline font unchanged by auto');
+});
