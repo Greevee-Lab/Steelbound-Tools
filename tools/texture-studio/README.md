@@ -1,77 +1,93 @@
 # Texture Studio
 
 Make your own texture packs for **Steel Battalion** and **Line of Contact** in
-Steelbound: see every texture your game uses, add sharper 2× and 4× versions,
+Steelbound: see every texture of your game, add sharper 2× and 4× versions,
 and build a `.sbpack` that the Steelbound launcher loads. A pack can be as
 small as you like – for example only the cockpit.
 
-The studio is a single offline web page. It contains no game data, has no
-network access and uploads nothing: it only reads the texture dump your own
-game writes, and keeps your images and notes in your browser.
+The studio is a single offline web page and works on its own – Steelbound
+does not need to be installed to read the textures. It contains no game data,
+has no network access and uploads nothing: it reads the textures straight
+from **your own game image** (or, optionally, from a texture dump Steelbound
+wrote while you played) and keeps your images and notes in your browser.
 
 ## What you need
 
-- Steelbound with your own copy of the game.
-- A current **Chrome** or **Edge** (tested). Other browsers with folder
-  upload may work but are not tested.
+- Your own copy of the game as an Xbox disc image (`.iso` / `.xiso`) or as an
+  unpacked game folder. Steel Battalion (Europe or USA) and Line of Contact
+  are supported.
+- A current **Chrome** or **Edge** (tested). Other browsers may work but are
+  not tested.
+- Steelbound to play with your pack.
 
 ## Step by step
 
-### 1. Collect the textures in Steelbound
+### 1. Open your game image
 
-**Steelbound 0.7.1 and newer:** in the launcher, open **Tools › Collect
-textures** (Steel Battalion or Line of Contact), press **Collect next
-session** and start the game. Play the parts you want to change – menus, a
-mission, the cockpit, … – then quit. Collecting turns itself off after that
-session. **Open folder** shows the `texture_dump` folder in your Steelbound
-data folder; pick exactly this folder in step 2.
+1. Open `index.html` from this folder in your browser.
+2. Press **Open your game image** (or **Open game image…** at the top) and
+   pick your disc image. Plain XISO files and full disc dumps both work; the
+   file is read in place, piece by piece, and never copied into memory.
+3. The studio recognises the game from its program file, finds the texture
+   containers and reads every texture in a few seconds (progress bar,
+   **Cancel** stops it). Chrome and Edge remember the file: next time use
+   **Reopen "…"**.
 
-Every texture the game uses is written **once** as a PNG, named by its
-content hash, plus an `index.json` with size, format, transparency, a
-category guess, the game and the Steelbound version:
-- Steel Battalion: `texture_dump/dump/`
-- Line of Contact: `texture_dump/loc/dump/`
+An unpacked game folder works the same way: **▾ › Open an unpacked game
+folder…** and pick the folder with `default.xbe` and `media` (or the `media`
+folder itself).
 
-Playing more later simply adds the new textures to the same dump.
+Each texture gets the same ID (content hash `sbt1-fnv64`) that Steelbound
+computes when the game loads it, so a pack built here replaces exactly these
+textures in the game. Textures that appear several times in the image are
+listed once.
 
-**Older versions, or by hand:** close the game, open your `user.cfg` (the
-launcher shows where it is under **Advanced › Diagnostics › Show**) and add
-two lines (any empty folder):
+What is **not** in the image: pictures the game draws while it runs – text
+layers of menus, movie frames, render targets. The game never swaps those, so
+they cannot be part of a pack anyway. Line of Contact also builds some large
+atlases (2048 × 2048) from 1024 × 1024 tiles that repeat across maps; the
+studio lists each atlas and each of its tiles. A pack entry for a tile fits
+every map that uses the tile, an entry for the whole atlas only that atlas.
+
+### Optional: a texture dump from Steelbound
+
+The older way still works and shows exactly which textures a scene uses.
+Close the game, open your `user.cfg` (the launcher shows where it is under
+**Advanced › Diagnostics › Show**) and add two lines (any empty folder):
 
 ```
 tex_dump=1
 tex_dump_dir=D:/SteelboundTextures
 ```
 
-Before 0.7.1 use `remaster_dir=` instead of `tex_dump_dir=`. Remove the lines
-again when you are done – dumping costs some speed.
+Before Steelbound 0.7.1 use `remaster_dir=` instead of `tex_dump_dir=`. Play
+the parts you want to change, then remove the lines again – dumping costs
+some speed. Every texture the game uses is written once as PNG plus an
+`index.json` (Steel Battalion: `dump/`, Line of Contact: `loc/dump/`). In the
+studio use **▾ › Open a texture dump folder…** (or **Open a texture dump
+folder** on the start screen) and pick that folder – both games are found by
+their folders.
 
-### 2. Open the dump
-
-1. Open `index.html` from this folder in your browser.
-2. Press **Open dump folder…** and pick the `texture_dump` folder (or the
-   folder you set by hand) – the studio finds both games by their folders.
-   You can also pick a `dump` folder directly; dumps from 0.7.1 name their
-   game, older ones make the studio ask which game it is.
-3. Chrome and Edge remember the folder: next time use **Reopen "…"**.
-
-### 3. Find textures
+### 2. Find textures
 
 The grid shows all textures of the selected game. Filter by **category**
 (HUD & fonts, Cockpit, Ground, Buildings, Vehicles, Effects, Menus, World,
 Other), **size**, **transparency** and state (with or without your images,
 selected, with notes). The search looks at hash, your tags and notes and the
-source file name from the dump.
+source container name.
 
-Textures marked **Not replaceable** are written by the game while it runs
-(movies, text layers). The game never swaps them, so the studio does not
-offer them for packs. They are hidden by default.
+Categories are a suggestion: from the game image they come from the
+container a texture is stored in (for example mission terrain, monitor
+pictures, menus) and, for Line of Contact, from size and format; from a dump
+they come from Steelbound's guess. If one is wrong, change **Category in
+pack** in the detail view; packs use your choice (the launcher uses
+categories for its per-category detail limits).
 
-Categories come from a guess in Steelbound's dump. If one is wrong, change
-**Category in pack** in the detail view; packs use your choice (the launcher
-uses categories for its per-category detail limits).
+Textures marked **Not replaceable** only appear in dumps: the game writes
+them while it runs (movies, text layers) and never swaps them. They are
+hidden by default.
 
-### 4. Make your 2× / 4× versions
+### 3. Make your 2× / 4× versions
 
 Click a texture. The original is on the left at 1×, your 2× and 4× slots are
 next to it. **View** switches between *fit – same size* (all three at the same
@@ -112,13 +128,13 @@ same game.
 > Scaled originals are still the game's artwork. Keep packs that contain them
 > for yourself; share only packs with your own artwork.
 
-### 5. Choose what goes into the pack
+### 4. Choose what goes into the pack
 
 Tick **in pack** on a card or in the detail view. Importing or scaling ticks
 the texture for you. For a part of the game, filter first (for example only
 *Cockpit*) and press **Select shown**.
 
-### 6. Build the pack
+### 5. Build the pack
 
 Press **Build pack…** and fill in name, author, version (like `1.0.0`),
 license and an optional description. The pack id is made from author and
@@ -134,7 +150,7 @@ requires), downloads it and checks it right away with the same rules as the
 launcher's Packs page (format, game, sizes, formats, checksums, conflicts).
 Green means the launcher accepts it.
 
-### 7. Install the pack
+### 6. Install the pack
 
 1. Steelbound launcher › **Packs** (Steel Battalion or Line of Contact) ›
    **+ Add pack…**, or drop the `.sbpack` onto the launcher window.
@@ -205,23 +221,38 @@ and thin lines carefully – they are often better redrawn or scaled with
   Textures** is set to *Texture packs*, the pack is switched on, no higher pack
   covers the texture, and the texture detail is 2× or 4×. With detail 2× only
   2× images are used; with 4× the 4× image is used, else the 2× image.
-- *A texture is missing from the dump.* It is only dumped when the game uses
-  it; collect again and play that part of the game.
-- *The folder dialog does not open.* Some browsers block it for local files;
-  the studio then falls back to the classic folder upload dialog.
+- *"This file is not an Xbox game image".* The file is no XDVDFS disc image
+  (for example a packed archive). Unpack it first, or open the unpacked game
+  folder.
+- *The game was not recognised.* Without a known `default.xbe` the studio
+  asks which game it is.
+- *A texture is missing.* Text layers, movie frames and render targets are
+  made while the game runs and are not in the image. In a dump a texture is
+  only listed once the game used it; play that part of the game.
+- *The file or folder dialog does not open.* Some browsers block it for local
+  files; the studio then falls back to the classic upload dialog (the file is
+  still read in place).
 
 ## Development
 
 Plain HTML, CSS and JavaScript – no build step, no dependencies.
 
 - `js/core/` – PNG, DDS, BC1/BC3, ZIP, pack building and validation, pixel
-  scaling, dump reading. These files also run in Node.js for the tests.
+  scaling, dump reading, and reading the game image: `xdvdfs.js` (disc image
+  file system), `xpr.js` (BIN0/XPR0 texture containers, deswizzle, decoding),
+  `sbt1.js` (texture ID) and `extract.js` (scan, categories, atlas tiles).
+  These files also run in Node.js for the tests.
 - `js/app/` – the user interface and browser storage.
 - `tests/` – `node --test "tools/texture-studio/tests/*.test.js"` (from the
   repository root: `npm test`). Optional: set `SBPACK_REF` to the path of a
   reference `sbpack.py` to cross-check the built packs.
 - `tests/e2e/run-e2e.js <out-folder>` – drives the page in a headless
-  Chrome/Edge with a synthetic dump (`tests/synthetic.js` can also write one
+  Chrome/Edge with a synthetic dump and a synthetic disc image
+  (`tests/synthetic.js` and `tests/synthetic-image.js` can also write them
   for trying the studio without the game).
+- `cli/image-index.js <image or folder> [--out index.json] [--compare
+  dump/index.json]` – the same reading code on the command line: summary,
+  optional index and a comparison of the IDs with a dump Steelbound wrote.
+  The files it writes come from your game: keep them to yourself.
 
 The pack format follows Steelbound's open `PACK_FORMAT.md` (CC BY 4.0).

@@ -14,6 +14,8 @@ const http = require('http');
 const { spawn } = require('child_process');
 const { writeSyntheticDumps, pattern, fakeHash } = require('../synthetic.js');
 const PNG = require('../../js/core/png.js');
+const P = require('../../js/core/sbpack.js');
+const SI = require('../synthetic-image.js');
 
 const OUT = path.resolve(process.argv[2] || '');
 if (!process.argv[2]) { console.error('usage: node tests/e2e/run-e2e.js <out-folder>'); process.exit(2); }
@@ -120,6 +122,9 @@ async function main() {
     };
     await until('!!(window.SBTS && SBTS.app)', 'app start');
     step('page loads (file://, CSP, no network)', true);
+    const startUi = await ev('JSON.stringify({ welcome: !document.getElementById("welcome").hidden, img: document.getElementById("wOpenImage").textContent, dump: document.getElementById("wOpenDump").textContent })');
+    step('start screen: open your game image or a texture dump folder', /"welcome":true/.test(startUi) && /game image/.test(startUi) && /dump folder/.test(startUi), JSON.parse(startUi));
+    await shot('shot_start.png');
 
     // ---- Steel Battalion dump
     const sbDir = path.join(dumps, 'dump');
@@ -266,6 +271,81 @@ async function main() {
     const back = await vmeta('sb', H('cockpit-panel-a'), 'x4');
     step('pack loaded back into the workspace', back && back.w === 256 && back.source === 'from pack', { meta: back });
     summary.packs = { sb: sbPack, loc: locPack };
+
+    // ---- game image (self-made XISO with BIN0/XPR0 containers, no game data)
+    const gsb = SI.syntheticGame('sb');
+    const isoSb = path.join(OUT, 'synthetic_sb.iso');
+    fs.writeFileSync(isoSb, gsb.image);
+    const wantSb = Array.from(new Set(gsb.expect.filter((x) => x.hash).map((x) => x.hash))).sort();
+    await setFiles('#imgInput', [isoSb]);
+    await until('SBTS.app.state.games.sb && SBTS.app.state.games.sb.origin === "image" && document.querySelectorAll("#grid .card").length > 0', 'image grid');
+    const gotSb = JSON.parse(await ev('JSON.stringify(SBTS.app.state.games.sb.entries.map((e) => e.hash).sort())'));
+    step('game image: same texture IDs as the reference (sbt1)', JSON.stringify(gotSb) === JSON.stringify(wantSb), { ids: gotSb.length, want: wantSb.length });
+    await ev('(() => { for (const cb of document.querySelectorAll("#fCats input")) if (!cb.checked) cb.click(); })()');
+    await until('document.querySelectorAll("#grid .card").length === ' + wantSb.length, 'all image cards');
+    await until('Array.from(document.querySelectorAll("#grid .card img")).every((i) => i.src.startsWith("blob:") && i.complete && i.naturalWidth > 0)', 'image thumbs', 20000);
+    const st = await ev('document.getElementById("statusText").textContent');
+    step('thumbnails and status from the image', /game image/.test(st), { status: st });
+    await sleep(300);
+    await shot('shot_grid_image.png');
+    const dxt = gsb.expect[0]; // 64x32 DXT1, 3 mips, twice in the image
+    await openCard(dxt.hash);
+    await until('/64 × 32/.test(document.querySelector(\'.panel[data-slot="orig"] .pinfo\').textContent)', 'orig from image');
+    const meta = await ev('document.getElementById("dMeta").textContent + " | " + document.getElementById("dSrc").textContent');
+    fs.writeFileSync(path.join(OUT, 'my_image_x4.png'), await PNG.encodePNG(pattern('rings', 256, 128, 5), 256, 128));
+    await ev('document.getElementById("slotInput").dataset.slot = "x4"');
+    await setFiles('#slotInput', [path.join(OUT, 'my_image_x4.png')]);
+    await until('!!SBTS.app.state.vmeta["sb:' + dxt.hash + ':x4"]', 'image x4');
+    step('detail view reads mip 0 from the image', /in the image 2/.test(meta) && /game image/.test(meta), { meta });
+    await sleep(300);
+    await shot('shot_detail_image.png');
+    await ev('document.getElementById("dClose").click()');
+    await ev('SBTS.app.state.sel.sb.clear(); SBTS.app.state.sel.sb.add("' + dxt.hash + '"); localStorage.setItem("sbts.pref.sel.sb", JSON.stringify(["' + dxt.hash + '"]))');
+    await ev('document.getElementById("btnBuild").click()');
+    await until('document.getElementById("buildDlg").open', 'build dialog image');
+    await ev('(() => { const set = (id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event("input")); }; document.getElementById("bId").dataset.touched = ""; set("bName", "Synthetic Image Pack"); set("bAuthor", "Tester"); })()');
+    await ev('document.getElementById("bGo").click()');
+    await until('!document.getElementById("bResult").hidden', 'build result image', 60000);
+    const imgPack = await waitDownload(/^tester\.synthetic-image-pack-1\.0\.0\.sbpack$/);
+    const v3 = await ev('document.querySelector("#bResult .verdict").textContent');
+    const val = await P.validatePack(new Blob([fs.readFileSync(imgPack)]), { game: 'sb' });
+    const ents = val.manifest ? (val.manifest.entries || []) : [];
+    step('pack from the image: GREEN, entry ID = reference sbt1', v3 === 'GREEN' && val.verdict === 'green' && ents.length === 1 && ents[0].hash === dxt.hash && ents[0].orig.w === 64,
+      { verdict: v3, node: val.verdict, entries: ents.map((e) => e.hash + ' ' + JSON.stringify(e.orig)) });
+    await ev('document.getElementById("bCancel").click()');
+    summary.packs.image = imgPack;
+
+    // unpacked game folder: same IDs
+    const gameDir = path.join(OUT, 'synthetic_game');
+    const writeTree = (node, dir) => { fs.mkdirSync(dir, { recursive: true }); for (const [k, v] of Object.entries(node)) { if (Buffer.isBuffer(v)) fs.writeFileSync(path.join(dir, k), v); else writeTree(v, path.join(dir, k)); } };
+    writeTree(gsb.tree, gameDir);
+    await ev('delete SBTS.app.state.games.sb');
+    await setFiles('#gameDirInput', [gameDir]);
+    await until('SBTS.app.state.games.sb && SBTS.app.state.games.sb.origin === "image"', 'folder grid');
+    const gotDir = JSON.parse(await ev('JSON.stringify(SBTS.app.state.games.sb.entries.map((e) => e.hash).sort())'));
+    step('unpacked game folder: same IDs as the image', JSON.stringify(gotDir) === JSON.stringify(wantSb), { ids: gotDir.length });
+
+    // Line of Contact image with an atlas: atlas + tiles, game from the program file
+    const at = SI.atlasXpr();
+    const isoLoc = path.join(OUT, 'synthetic_loc.iso');
+    fs.writeFileSync(isoLoc, SI.xiso({ 'default.xbe': SI.xbeStub(SI.TITLE.loc), media: { bin: { 'ATLAS.bin': SI.bin0([at.xpr]) } } }));
+    await setFiles('#imgInput', [isoLoc]);
+    await until('SBTS.app.state.game === "loc" && SBTS.app.state.games.loc.origin === "image" && document.querySelectorAll("#grid .card").length === 4', 'loc image grid');
+    const gotLoc = JSON.parse(await ev('JSON.stringify(SBTS.app.state.games.loc.entries.map((e) => e.hash).sort())'));
+    const wantLoc = Array.from(new Set([at.atlasHash].concat(at.tileHashes))).sort();
+    await openCard(at.tileHashes[1]);
+    const tmeta = await ev('document.getElementById("dSrc").textContent');
+    await ev('document.getElementById("dClose").click()');
+    step('LoC image: atlas and its tiles with the client IDs', JSON.stringify(gotLoc) === JSON.stringify(wantLoc) && /Tile 2,1 of atlas/.test(tmeta), { ids: gotLoc.length, detail: tmeta });
+    // cancel while reading
+    await ev('window.__slow = SBTS.extract.blobReader; SBTS.extract.blobReader = (b) => { const r = window.__slow(b); return { size: r.size, read: async (o, l) => { await new Promise((z) => setTimeout(z, 150)); return r.read(o, l); } }; }');
+    await setFiles('#imgInput', [isoLoc]);
+    await until('!document.getElementById("busyCancel").hidden', 'busy with cancel');
+    await ev('document.getElementById("busyCancel").click()');
+    await until('document.getElementById("busy").hidden', 'cancel done');
+    const ctoast = await ev('document.getElementById("toast").textContent');
+    await ev('SBTS.extract.blobReader = window.__slow');
+    step('reading can be cancelled', /Cancelled/.test(ctoast), { toast: ctoast });
   } catch (e) {
     let ctx = null;
     try {

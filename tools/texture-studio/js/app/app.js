@@ -2,7 +2,7 @@
 // app.js - Texture Studio user interface. Runs fully offline in the browser.
 (function () {
   'use strict';
-  const { png: PNG, bc: BC, dds: DDS, sbpack: P, scale: SC, dump: DU, store: ST } = globalThis.SBTS;
+  const { png: PNG, bc: BC, dds: DDS, sbpack: P, scale: SC, dump: DU, store: ST, extract: EX } = globalThis.SBTS;
   const $ = (id) => document.getElementById(id);
   const GAME_NAME = { sb: 'Steel Battalion', loc: 'Line of Contact' };
   const SLOTS = ['x2', 'x4'];
@@ -100,6 +100,7 @@
   async function origRGBA(e) {
     const k = 'orig:' + S.game + ':' + e.hash;
     if (S.cache.has(k)) return S.cache.get(k);
+    if (G().src.getRGBA) { cachePut(k, await G().src.getRGBA(e)); return S.cache.get(k); }
     const f = await G().src.getFile(e.file);
     const img = await PNG.decodePNG(new Uint8Array(await f.arrayBuffer()));
     cachePut(k, { w: img.w, h: img.h, data: img.data });
@@ -156,9 +157,10 @@
     }
     return sizes;
   }
-  function askGame() {
+  function askGame(text) {
     return new Promise((resolve) => {
       const d = $('gameDlg');
+      if (text) $('gameDlgText').textContent = text;
       const done = (g) => { d.close(); resolve(g); };
       $('gSb').onclick = () => done('sb');
       $('gLoc').onclick = () => done('loc');
@@ -236,6 +238,134 @@
       busy(false);
       await register(found, picked);
     } catch (e) { busy(false); toast('Could not read the files: ' + errText(e), true); }
+  }
+
+  // ---------------------------------------------------------------- game image / unpacked game folder
+  // Pixels come straight from the image: thumbnails from a small mip level,
+  // the detail view and "Save PNG" from mip 0 (decoded like the client's dump).
+  let thumbRun = 0;
+  const thumbWait = [];
+  async function thumbSlot(fn) {
+    if (thumbRun >= 4) await new Promise((r) => thumbWait.push(r));
+    thumbRun++;
+    try { return await fn(); } finally { thumbRun--; const n = thumbWait.shift(); if (n) n(); }
+  }
+  function canvasOf(img) {
+    const cv = document.createElement('canvas');
+    cv.width = img.w; cv.height = img.h;
+    const ctx = cv.getContext('2d');
+    const id = ctx.createImageData(img.w, img.h);
+    id.data.set(img.data);
+    ctx.putImageData(id, 0, 0);
+    return cv;
+  }
+  function imageSrc(source, lay) {
+    return {
+      async getRGBA(e) { return EX.readRGBA(source, lay, e.rec, 0); },
+      async getFile(name) {
+        const e = G().byHash.get(name.slice(0, 16));
+        const img = await EX.readRGBA(source, lay, e.rec, 0);
+        return new Blob([await PNG.encodePNG(img.data, img.w, img.h)], { type: 'image/png' });
+      },
+      getThumb(e) {
+        return thumbSlot(async () => {
+          const img = await EX.readRGBA(source, lay, e.rec, EX.thumbLevel(e.rec, 128));
+          let cv = canvasOf(img);
+          const m = Math.max(img.w, img.h);
+          if (m > 192) {
+            const s = 192 / m, c2 = document.createElement('canvas');
+            c2.width = Math.max(1, Math.round(img.w * s)); c2.height = Math.max(1, Math.round(img.h * s));
+            c2.getContext('2d').drawImage(cv, 0, 0, c2.width, c2.height);
+            cv = c2;
+          }
+          const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+          return URL.createObjectURL(blob);
+        });
+      },
+    };
+  }
+  let scanAbort = null;
+  async function loadGameSource(source) {
+    const lay = EX.layout(source);
+    if (!lay.containers.length) { toast('No texture containers found. Pick the game image, the unpacked game folder or its media folder.', true); return; }
+    const info = await EX.detectGame(source, lay);
+    let g = info.game;
+    if (!g) g = await askGame('The studio could not tell which game this is (no default.xbe it knows).');
+    scanAbort = new AbortController();
+    $('busyCancel').hidden = false;
+    const t0 = Date.now();
+    busy('Reading textures from your game…', 0);
+    let res;
+    try {
+      res = await EX.scan(source, {
+        game: g, signal: scanAbort.signal, tick,
+        onProgress: (d, t, label) => busy('Reading textures from your game… ' + Math.round(100 * d / Math.max(1, t)) + ' %' + (label ? ' – ' + label : ''), d / Math.max(1, t)),
+      });
+    } catch (e) {
+      busy(false); $('busyCancel').hidden = true;
+      if (e && e.name === 'AbortError') toast('Cancelled.'); else toast('Could not read the game: ' + errText(e), true);
+      return;
+    }
+    busy(false); $('busyCancel').hidden = true;
+    const entries = EX.toEntries(res.records, g);
+    if (!entries.length) { toast('No textures found in this ' + (source.kind === 'image' ? 'image' : 'folder') + '.', true); return; }
+    for (const u of S.thumbs.values()) URL.revokeObjectURL(u);
+    S.thumbs.clear();
+    S.games[g] = { key: g, entries, byHash: new Map(entries.map((e) => [e.hash, e])), src: imageSrc(source, lay), where: source.label, clientVersion: '',
+      origin: 'image', stats: res.stats, ms: Date.now() - t0 };
+    S.game = g;
+    S.cache.clear();
+    ST.Prefs.set('game', S.game);
+    renderTabs();
+    buildFilterOptions();
+    applyFilters();
+    toast('Read ' + entries.length + ' textures from ' + GAME_NAME[g] + ' in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s.');
+  }
+  async function openImageFile(file) {
+    busy('Opening ' + file.name + '…');
+    let source;
+    try { source = await EX.fromImage(EX.blobReader(file), file.name); } catch (e) { busy(false); toast(errText(e), true); return; }
+    busy(false);
+    await loadGameSource(source);
+  }
+  async function walkDir(dir, rel, out) {
+    for await (const [name, h] of dir.entries()) {
+      const r = rel ? rel + '/' + name : name;
+      if (h.kind === 'directory') await walkDir(h, r, out);
+      else { const f = await h.getFile(); out.push({ path: r, size: f.size, reader: () => EX.blobReader(f) }); }
+    }
+    return out;
+  }
+  async function openGameDirHandle(h) {
+    busy('Reading game folder…');
+    let files;
+    try { files = await walkDir(h, '', []); } catch (e) { busy(false); toast('Could not read the folder: ' + errText(e), true); return; }
+    busy(false);
+    await loadGameSource(EX.fromFolder(files, h.name));
+  }
+  async function openGameFileList(list) {
+    let picked = '';
+    const files = list.map((f) => {
+      let rel = f.webkitRelativePath || f.name;
+      const parts = rel.split('/');
+      if (f.webkitRelativePath && parts.length > 1) { picked = parts[0]; rel = parts.slice(1).join('/'); }
+      return { path: rel, size: f.size, reader: () => EX.blobReader(f) };
+    });
+    await loadGameSource(EX.fromFolder(files, picked || 'game folder'));
+  }
+  async function pickImage() {
+    if (window.showOpenFilePicker) {
+      try {
+        const [h] = await window.showOpenFilePicker({ id: 'sbts-image', multiple: false });
+        try { await ST.Handles.put('last', h); } catch (e) { /* optional */ }
+        await openImageFile(await h.getFile());
+      } catch (e) { if (e && e.name !== 'AbortError') $('imgInput').click(); }
+    } else $('imgInput').click();
+  }
+  async function pickGameDir() {
+    if (window.showDirectoryPicker) {
+      try { await openGameDirHandle(await window.showDirectoryPicker({ id: 'sbts-game', mode: 'read' })); } catch (e) { if (e && e.name !== 'AbortError') $('gameDirInput').click(); }
+    } else $('gameDirInput').click();
   }
 
   // ---------------------------------------------------------------- tabs, filters, grid
@@ -331,7 +461,11 @@
     const e = g.byHash.get(hash);
     let u = S.thumbs.get(hash);
     if (!u) {
-      try { u = URL.createObjectURL(await g.src.getFile(e.file)); S.thumbs.set(hash, u); } catch (er) { return; }
+      try {
+        u = g.src.getThumb ? await g.src.getThumb(e) : URL.createObjectURL(await g.src.getFile(e.file));
+        if (G() !== g) { URL.revokeObjectURL(u); return; }
+        S.thumbs.set(hash, u);
+      } catch (er) { return; }
     }
     const img = card.querySelector('img');
     if (img) img.src = u;
@@ -392,7 +526,7 @@
     const withImg = g.entries.filter((e) => hasAny(S.game, e.hash)).length;
     const sel = Array.from(S.sel[S.game]).filter((h) => g.byHash.has(h));
     const ready = sel.filter((h) => hasAny(S.game, h)).length;
-    $('statusText').textContent = GAME_NAME[S.game] + ' – ' + g.entries.length + ' textures from ' + (g.where || 'dump') +
+    $('statusText').textContent = GAME_NAME[S.game] + ' – ' + g.entries.length + ' textures from ' + (g.where || 'dump') + (g.origin === 'image' ? ' (game image)' : '') +
       (g.clientVersion ? ' (Steelbound ' + g.clientVersion + ')' : '') + ' · ' + withImg + ' with my images';
     $('selInfo').textContent = sel.length + ' selected (' + ready + ' ready for the pack)';
     $('stats').textContent = 'Showing ' + S.filtered.length + ' of ' + g.entries.length + '.';
@@ -432,13 +566,17 @@
     const seq = ++renderSeq;
     const g = S.game;
     $('dHash').textContent = e.hash;
-    $('dMeta').textContent = e.w + ' × ' + e.h + ' · ' + (e.fmt || '?') + ' · transparency: ' + e.alphaKind + ' · used ' + e.uses + '× · ' + (S.cur + 1) + '/' + S.filtered.length;
+    $('dMeta').textContent = e.w + ' × ' + e.h + ' · ' + (e.fmt || '?') + ' · transparency: ' + e.alphaKind + ' · ' +
+      (e.origin === 'image' ? 'in the image ' + e.uses + '×' : 'used ' + e.uses + '×') + ' · ' + (S.cur + 1) + '/' + S.filtered.length;
     $('dSel').checked = S.sel[g].has(e.hash);
     $('dSel').disabled = e.cpu;
     const n = ST.Notes.get(g, e.hash);
     $('dTags').value = n.tags.join(', ');
     $('dNote').value = n.note;
-    $('dSrc').textContent = (e.src ? 'Source: ' + e.src + ' · ' : '') + 'Category from dump: ' + (DU.CATEGORY_LABEL[e.category] || e.category) + (e.catReason ? ' (' + e.catReason + ')' : '');
+    $('dSrc').textContent = (e.src ? 'Source: ' + e.src + ' · ' : '') + 'Category from ' + (e.origin === 'image' ? 'game image' : 'dump') + ': ' +
+      (DU.CATEGORY_LABEL[e.category] || e.category) + (e.catReason ? ' (' + e.catReason + ')' : '') +
+      (e.atlasOf ? ' · Tile ' + (e.tile[0] + 1) + ',' + (e.tile[1] + 1) + ' of atlas ' + e.atlasOf + ' – the game uses this tile in every map that contains it' : '') +
+      (e.tiles && e.tiles.length ? ' · Atlas of ' + e.tiles.length + ' tiles: replacing the tiles fits every map, replacing the atlas only this one' : '');
     const dc = $('dCat');
     dc.textContent = '';
     for (const c of DU.DUMP_CATEGORIES.filter((x) => x !== 'cpu')) dc.append(el('option', { value: c, text: DU.CATEGORY_LABEL[c] }));
@@ -762,12 +900,21 @@
       } else $('dirInput').click();
     });
     $('dirInput').addEventListener('change', (ev) => { if (ev.target.files.length) loadFromFileList(Array.from(ev.target.files)); ev.target.value = ''; });
+    $('btnOpenImage').addEventListener('click', pickImage);
+    $('wOpenImage').addEventListener('click', pickImage);
+    $('btnOpenGameDir').addEventListener('click', pickGameDir);
+    $('wOpenGameDir').addEventListener('click', (ev) => { ev.preventDefault(); pickGameDir(); });
+    $('wOpenDump').addEventListener('click', () => $('btnOpen').click());
+    $('imgInput').addEventListener('change', (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) openImageFile(f); });
+    $('gameDirInput').addEventListener('change', (ev) => { const fs = Array.from(ev.target.files); ev.target.value = ''; if (fs.length) openGameFileList(fs); });
+    $('busyCancel').addEventListener('click', () => { if (scanAbort) scanAbort.abort(); });
     $('btnReopen').addEventListener('click', async () => {
       try {
         const h = await ST.Handles.get('last');
         if (!h) return;
         if ((await h.requestPermission({ mode: 'read' })) !== 'granted') return;
-        await loadFromHandle(h);
+        if (h.kind === 'file') await openImageFile(await h.getFile());
+        else await loadFromHandle(h);
       } catch (e) { toast(errText(e), true); }
     });
     for (const id of ['fSearch', 'fSize', 'fAlpha', 'fState', 'fSort']) $(id).addEventListener(id === 'fSearch' ? 'input' : 'change', applyFilters);

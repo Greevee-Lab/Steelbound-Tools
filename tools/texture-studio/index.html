@@ -13,9 +13,18 @@
 <body>
 <header id="top">
   <div class="brand"><img src="assets/icon.svg" alt="" width="28" height="28"><span>Texture Studio</span><small id="ver"></small></div>
-  <button id="btnOpen" class="primary" title="Pick the folder with your texture dump">Open dump folder…</button>
+  <button id="btnOpenImage" class="primary" title="Read the textures from your own game image (.iso / .xiso)">Open game image…</button>
+  <details class="menu" id="openMore">
+    <summary title="Other ways to open">▾</summary>
+    <div class="menu-body">
+      <button id="btnOpenGameDir">Open an unpacked game folder…</button>
+      <button id="btnOpen" title="Pick the folder with your texture dump">Open a texture dump folder…</button>
+    </div>
+  </details>
   <button id="btnReopen" hidden></button>
   <input id="dirInput" type="file" webkitdirectory multiple hidden>
+  <input id="imgInput" type="file" hidden>
+  <input id="gameDirInput" type="file" webkitdirectory multiple hidden>
   <nav id="gameTabs" aria-label="Game"></nav>
   <span class="spacer"></span>
   <button id="btnBuild" disabled title="Build a .sbpack from your images">Build pack…</button>
@@ -62,20 +71,28 @@
   <section id="gridWrap">
     <div id="welcome">
       <h1>Make your own texture packs</h1>
+      <div class="starts">
+        <div class="start">
+          <button id="wOpenImage" class="primary big">Open your game image</button>
+          <p class="muted small">Your own copy of Steel Battalion or Line of Contact as <code>.iso</code> / <code>.xiso</code> file. The studio reads the textures straight from it – no need to play first. <a href="#" id="wOpenGameDir">Unpacked game folder instead?</a></p>
+        </div>
+        <div class="start">
+          <button id="wOpenDump" class="big">Open a texture dump folder</button>
+          <p class="muted small">The older way: a folder Steelbound wrote while you played (<code>tex_dump=1</code>, see <a href="#" id="lnkHelp">Help</a>).</p>
+        </div>
+      </div>
       <ol>
-        <li>In Steelbound, turn on the texture dump (see <a href="#" id="lnkHelp">Help</a>) and play the parts you want to change.</li>
-        <li><b>Open dump folder…</b> and pick the folder you set as <code>remaster_dir</code> (or its <code>dump</code> folder).</li>
         <li>Click a texture, add your own 2× / 4× image (PNG) or use <i>Sharp scale</i> as a starting point.</li>
         <li>Select what goes into the pack (for example only the cockpit) and press <b>Build pack…</b>.</li>
         <li>Add the <code>.sbpack</code> on the launcher's <b>Packs</b> page.</li>
       </ol>
-      <p class="muted">The studio contains no game data. It only shows what your own game wrote into the dump folder.</p>
+      <p class="muted">The studio contains no game data. It only reads your own game image or dump folder, on your computer.</p>
     </div>
     <div id="grid" role="list"></div>
     <div id="sentinel"></div>
   </section>
 </div>
-<footer id="status"><span id="statusText">No dump loaded.</span><span id="selInfo"></span></footer>
+<footer id="status"><span id="statusText">Nothing opened yet.</span><span id="selInfo"></span></footer>
 
 <dialog id="detail">
   <div class="dhead">
@@ -192,19 +209,22 @@
 </dialog>
 
 <dialog id="gameDlg">
-  <h2>Which game is this dump from?</h2>
-  <p class="muted">The folder does not say it. Steelbound writes Line of Contact dumps into a <code>loc</code> folder.</p>
+  <h2>Which game is this from?</h2>
+  <p class="muted" id="gameDlgText">The folder does not say it. Steelbound writes Line of Contact dumps into a <code>loc</code> folder.</p>
   <div class="actions"><button id="gSb" class="primary">Steel Battalion</button><button id="gLoc" class="primary">Line of Contact</button></div>
 </dialog>
 
 <dialog id="helpDlg">
   <h2>Help</h2>
   <div class="helpbody">
-    <h3>1. Turn on the texture dump in Steelbound</h3>
-    <p>Close the game. Open your <code>user.cfg</code> (launcher: <b>Advanced › Diagnostics › Show</b> tells you where it is) and add:</p>
+    <h3>1. Open your game image</h3>
+    <p>Press <b>Open game image…</b> and pick your own copy of the game: an Xbox disc image (<code>.iso</code> / <code>.xiso</code>, plain XISO or full disc dump) of Steel Battalion (Europe or USA) or Line of Contact. An unpacked game folder (with <code>default.xbe</code> and the <code>media</code> folder) works as well (<b>▾ › Open an unpacked game folder…</b>). The studio reads only the texture containers, straight from the file, and computes the same texture IDs Steelbound uses to swap in pack textures. Nothing is copied or uploaded; a full image takes a few seconds.</p>
+    <p>Not in the image: pictures the game draws while it runs – text layers, movies, render targets. The game never swaps those, so they are left out. Line of Contact builds some large atlases from 1024 × 1024 tiles; the studio lists the atlases and each tile (tiles fit every map that uses them).</p>
+    <h3>Optional: a texture dump from Steelbound</h3>
+    <p>Useful if you want to see which textures a scene really uses. Close the game. Open your <code>user.cfg</code> (launcher: <b>Advanced › Diagnostics › Show</b> tells you where it is) and add:</p>
     <pre>tex_dump=1
-remaster_dir=D:/SteelboundTextures</pre>
-    <p>Use any empty folder you like for <code>remaster_dir</code>. Start the game and play the parts you want to change: every texture the game uses is written once as PNG with an <code>index.json</code>. Steel Battalion goes to <code>…/dump</code>, Line of Contact to <code>…/loc/dump</code>. Remove <code>tex_dump=1</code> again when you are done – dumping costs some speed.</p>
+tex_dump_dir=D:/SteelboundTextures</pre>
+    <p>Use any empty folder you like (Steelbound before 0.7.1: <code>remaster_dir=</code> instead of <code>tex_dump_dir=</code>). Start the game and play the parts you want to change: every texture the game uses is written once as PNG with an <code>index.json</code>. Steel Battalion goes to <code>…/dump</code>, Line of Contact to <code>…/loc/dump</code>. Remove <code>tex_dump=1</code> again when you are done – dumping costs some speed.</p>
     <h3>2. Work on textures</h3>
     <p>Open the folder here. Click a texture: the original is on the left, your 2× and 4× versions on the right. A 2× image must be exactly twice the original size, 4× four times. Other sizes with the same shape are resized for you. Textures marked <i>Not replaceable</i> are written by the game while it runs (movies, text layers); the game never swaps them.</p>
     <p><b>Sharp scale</b> creates a starting point from the original with classic pixel methods (no AI). Export it with <b>Save PNG</b>, paint over it in any image editor and import it again. Scaled originals are still the game's artwork: keep packs made only from them for yourself.</p>
@@ -218,7 +238,7 @@ remaster_dir=D:/SteelboundTextures</pre>
   <div class="actions"><button id="hClose">Close</button></div>
 </dialog>
 
-<div id="busy" hidden><div class="busybox"><p id="busyText">Working…</p><progress id="busyBar" max="1" value="0"></progress></div></div>
+<div id="busy" hidden><div class="busybox"><p id="busyText">Working…</p><progress id="busyBar" max="1" value="0"></progress><p class="actions"><button id="busyCancel" hidden>Cancel</button></p></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="js/core/bytes.js"></script>
@@ -229,6 +249,10 @@ remaster_dir=D:/SteelboundTextures</pre>
 <script src="js/core/sbpack.js"></script>
 <script src="js/core/scale.js"></script>
 <script src="js/core/dump.js"></script>
+<script src="js/core/sbt1.js"></script>
+<script src="js/core/xpr.js"></script>
+<script src="js/core/xdvdfs.js"></script>
+<script src="js/core/extract.js"></script>
 <script src="js/app/store.js"></script>
 <script src="js/app/app.js"></script>
 </body>

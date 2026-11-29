@@ -8,16 +8,17 @@ and players can build things around it – starting with their own texture packs
 
 | Tool | What it does |
 |---|---|
-| [Texture Studio](tools/texture-studio/) | Browse the textures your game uses, add your own 2× / 4× versions, build a `.sbpack` texture pack and check it with the launcher's rules. Works for the whole game or just a part, for example only the cockpit. |
+| [Texture Studio](tools/texture-studio/) | Reads the textures straight from your own game image, lets you add your own 2× / 4× versions, builds a `.sbpack` texture pack and checks it with the launcher's rules. Works for the whole game or just a part, for example only the cockpit. Runs on its own, without Steelbound. |
 
 More tools may follow in `tools/<name>/`.
 
 ## No game data
 
 This repository contains **no game data** – no textures, no screenshots, no
-extracted files, no packs. The tools only work with data your own copy of the
-game produces on your computer (for example Steelbound's texture dump).
-Tests use self-made patterns only.
+extracted files, no packs, no lists of game files or texture IDs. The tools
+only read your own copy of the game on your computer (your game image, or a
+texture dump Steelbound wrote). Tests use self-made patterns and self-made
+mini containers only.
 
 **Steelbound does not provide texture packs.** It supports packs that players
 make and share themselves. A pack you share should contain only your own

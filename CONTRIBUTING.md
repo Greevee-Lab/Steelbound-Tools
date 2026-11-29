@@ -15,9 +15,10 @@ long as they show no textures from the game.
 ## What I cannot accept
 
 - **No game content:** no textures, screenshots, dumps, packs, audio, movies,
-  saves or any file taken or derived from the game – not in code, tests,
-  examples or issues. Test data must be self-made (see
-  `tools/texture-studio/tests/synthetic.js`).
+  saves, lists of game files or texture IDs, or any file taken or derived
+  from the game – not in code, tests, examples or issues. Test data must be
+  self-made (see `tools/texture-studio/tests/synthetic.js` and
+  `tests/synthetic-image.js`).
 - **No incompatible code:** only code you wrote yourself, or code under a
   license that is compatible with the GPL version 3 (for example MIT, BSD,
   Apache-2.0, LGPL/GPL version 3). Nothing copied from projects licensed
