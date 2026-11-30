@@ -6,6 +6,7 @@
 //
 // usage: node tests/e2e/run-e2e.js <out-folder>
 //   CHROME=<path to chrome.exe or msedge.exe> to pick the browser.
+//   STUDIO_PAGE=<path to start.html> to test another copy (release download).
 // Writes the packs, screenshots and a summary JSON into <out-folder>.
 'use strict';
 const fs = require('fs');
@@ -19,7 +20,8 @@ const SI = require('../synthetic-image.js');
 
 const OUT = path.resolve(process.argv[2] || '');
 if (!process.argv[2]) { console.error('usage: node tests/e2e/run-e2e.js <out-folder>'); process.exit(2); }
-const PAGE = 'file:///' + path.resolve(__dirname, '../../index.html').replace(/\\/g, '/');
+// STUDIO_PAGE=<path to start.html> tests another copy, e.g. the unzipped release download.
+const PAGE = 'file:///' + path.resolve(process.env.STUDIO_PAGE || path.join(__dirname, '../../start.html')).replace(/\\/g, '/');
 
 function findBrowser() {
   if (process.env.CHROME) return process.env.CHROME;

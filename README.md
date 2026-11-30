@@ -24,14 +24,22 @@ mini containers only.
 make and share themselves. A pack you share should contain only your own
 artwork; you are responsible for what you share.
 
-## Quick start: Texture Studio
+## Download: Texture Studio
 
-1. Download or clone this repository.
-2. Open `tools/texture-studio/index.html` in a current Chrome or Edge.
-3. Follow the steps in [the Texture Studio guide](tools/texture-studio/README.md).
+1. Download the newest **`Steelbound-Texture-Studio-<version>.zip`** from the
+   [Releases page](https://github.com/Greevee-Lab/Steelbound-Tools/releases/latest).
+2. Unzip it anywhere (for example your desktop).
+3. Double-click **`start.html`** – it opens in your browser (a current Chrome
+   or Edge).
+4. Follow the steps in [the Texture Studio guide](tools/texture-studio/README.md)
+   (also included in the download as `README.md`).
 
 Nothing to install, nothing to run: the studio is a plain web page that works
-offline. It has no network access and uploads nothing.
+offline. It has no network access and uploads nothing. Each release lists a
+SHA-256 checksum for the zip.
+
+**From source:** clone this repository and open
+`tools/texture-studio/start.html` – it is the same page.
 
 ## License
 

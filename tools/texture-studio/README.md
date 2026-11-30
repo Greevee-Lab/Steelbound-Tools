@@ -11,6 +11,12 @@ has no network access and uploads nothing: it reads the textures straight
 from **your own game image** (or, optionally, from a texture dump Steelbound
 wrote while you played) and keeps your images and notes in your browser.
 
+## Get it
+
+Download the newest `Steelbound-Texture-Studio-<version>.zip` from the
+[Releases page](https://github.com/Greevee-Lab/Steelbound-Tools/releases/latest),
+unzip it anywhere and double-click **`start.html`**. Nothing to install.
+
 ## What you need
 
 - Your own copy of the game as an Xbox disc image (`.iso` / `.xiso`) or as an
@@ -24,7 +30,7 @@ wrote while you played) and keeps your images and notes in your browser.
 
 ### 1. Open your game image
 
-1. Open `index.html` from this folder in your browser.
+1. Open `start.html` from this folder in your browser (double-click it).
 2. Press **Open your game image** (or **Open game image…** at the top) and
    pick your disc image. Plain XISO files and full disc dumps both work; the
    file is read in place, piece by piece, and never copied into memory.

@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds the Texture Studio download and publishes it as a GitHub release.
+# Start: push a tag "texture-studio-v<version>" (version = TOOL_VERSION in
+# tools/texture-studio/js/core/sbpack.js = package.json version), e.g.
+#   git tag texture-studio-v0.2.0 && git push origin texture-studio-v0.2.0
+name: Release Texture Studio
+
+on:
+  push:
+    tags: ['texture-studio-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Tests
+        run: npm test
+      - name: Repository check (no game data, no binaries)
+        run: npm run check
+      - name: Build download
+        run: node scripts/build-release.js --tag "$GITHUB_REF_NAME"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#texture-studio-v}"
+          ZIP="out/release/Steelbound-Texture-Studio-${VERSION}.zip"
+          SHA="$(cut -d' ' -f1 out/release/SHA256SUMS)"
+          cat > out/release/notes.md <<EOF
+          **Steelbound Texture Studio ${VERSION}** – make your own texture packs for Steel Battalion and Line of Contact.
+
+          1. Download \`Steelbound-Texture-Studio-${VERSION}.zip\` below.
+          2. Unzip it anywhere.
+          3. Double-click **\`start.html\`** – it opens in your browser (current Chrome or Edge).
+
+          Nothing to install. The studio works offline, has no network access and uploads nothing. It contains no game data – it only reads your own copy of the game. Steelbound does not provide texture packs.
+
+          SHA-256: \`${SHA}\`
+          EOF
+          gh release create "$GITHUB_REF_NAME" "$ZIP" out/release/SHA256SUMS \
+            --title "Texture Studio ${VERSION}" --notes-file out/release/notes.md

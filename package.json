@@ -5,9 +5,10 @@
   "description": "Community tools for Steelbound (Steel Battalion and Line of Contact preservation): Texture Studio for your own texture packs.",
   "license": "GPL-3.0-or-later",
   "scripts": {
-    "test": "node --test \"tools/texture-studio/tests/*.test.js\" scripts/check-repo.test.js",
+    "test": "node --test \"tools/texture-studio/tests/*.test.js\" scripts/check-repo.test.js scripts/build-release.test.js",
     "e2e": "node tools/texture-studio/tests/e2e/run-e2e.js out/e2e",
     "check": "node scripts/check-repo.js",
-    "hooks": "git config core.hooksPath .githooks"
+    "hooks": "git config core.hooksPath .githooks",
+    "release": "node scripts/build-release.js"
   }
 }
