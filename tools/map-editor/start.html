@@ -1,0 +1,137 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Everything runs locally: no network access at all (connect-src 'none'). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Steelbound Map Editor</title>
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/editor.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><img src="assets/icon.svg" alt="" width="28" height="28"><span>Map Editor</span><small id="ver"></small></div>
+  <button id="btnOpenImage" class="primary" title="Read the maps from your own Line of Contact disc image (.iso / .xiso)">Open game image…</button>
+  <details class="menu" id="openMore">
+    <summary title="Other ways to open">▾</summary>
+    <div class="menu-body">
+      <button id="btnOpenGameDir">Open an unpacked game folder…</button>
+    </div>
+  </details>
+  <input id="imgInput" type="file" hidden>
+  <input id="gameDirInput" type="file" webkitdirectory multiple hidden>
+  <label class="inline" id="mapPick" hidden>Map <select id="mapSel"></select></label>
+  <label class="inline" id="modePick" hidden title="Which rules the views show (sides, start points)">Show <select id="modeSel">
+    <option value="0">Conquest</option><option value="1">Battle Royal</option><option value="2">Capture the Container</option>
+  </select></label>
+  <span class="spacer"></span>
+  <div class="seg" id="viewSeg" hidden>
+    <button data-view="top">Top view</button><button data-view="split">Both</button><button data-view="3d">3D</button>
+  </div>
+  <button id="btnOpenVar" title="Open a map variant file (.sbmv.json)">Open variant…</button>
+  <input id="varInput" type="file" accept=".json,application/json" hidden>
+  <button id="btnNew" title="Start a new variant for this map">New</button>
+  <button id="btnSave" class="primary" disabled title="Save the variant as a cleaned .sbmv.json file">Save variant…</button>
+</header>
+
+<main id="main">
+  <aside id="side">
+    <section class="box">
+      <h2>Variant</h2>
+      <label class="field"><span>Name (required)</span><input id="fName" maxlength="63" placeholder="My layout"></label>
+      <label class="field"><span>Author (a short name, never an account)</span><input id="fAuthor" maxlength="47" placeholder="optional"></label>
+      <label class="field"><span>License (required)</span>
+        <select id="fLicense">
+          <option value="CC-BY-SA-4.0">CC-BY-SA-4.0 – share alike</option>
+          <option value="CC-BY-4.0">CC-BY-4.0 – credit me</option>
+          <option value="CC0-1.0">CC0-1.0 – public domain</option>
+          <option value="other">Other…</option>
+        </select>
+        <input id="fLicenseOther" placeholder="SPDX id, for example MIT" hidden>
+      </label>
+      <label class="field"><span>Description</span><textarea id="fDesc" rows="3" maxlength="511" placeholder="optional"></textarea></label>
+      <div class="field"><span>Applies in</span>
+        <div class="checks" id="fModes">
+          <label><input type="checkbox" value="1" checked> Conquest</label>
+          <label><input type="checkbox" value="2" checked> Battle Royal</label>
+          <label><input type="checkbox" value="4" checked> Capture the Container</label>
+        </div>
+      </div>
+      <div class="field"><span>Time limit</span>
+        <div class="row"><label class="inline"><input type="checkbox" id="fTimeOn"> change to</label>
+          <input id="fTime" type="number" min="1" max="120" step="1" value="15" disabled> <span class="muted">min</span></div>
+      </div>
+      <div class="field"><span>Capture the Container: home bases</span>
+        <div class="row"><label class="inline"><input type="checkbox" id="fCtcOn"> change</label>
+          <label class="inline">A <select id="fCtc0" disabled></select></label>
+          <label class="inline">B <select id="fCtc1" disabled></select></label></div>
+      </div>
+      <div class="muted small" id="fVersion"></div>
+    </section>
+    <section class="box">
+      <h2>Bases <span class="muted small" id="nBases"></span></h2>
+      <ul class="list" id="baseList"></ul>
+      <h2>Battle Royal start points <span class="muted small" id="nStarts"></span></h2>
+      <ul class="list" id="startList"></ul>
+    </section>
+  </aside>
+
+  <section id="views">
+    <div id="welcome">
+      <h1>Steelbound Map Editor</h1>
+      <p>Move and turn the bases of a Line of Contact map, change their side and strength, place the Battle Royal start
+        points, pick the home bases for Capture the Container and set the time limit. The editor saves your changes as a
+        small <b>map variant</b> file (<code>.sbmv.json</code>) that Steelbound applies when a mission starts.</p>
+      <ol>
+        <li><b>Open game image…</b> and pick your own Line of Contact disc image (or an unpacked game folder).</li>
+        <li>Pick a map. Drag a base in the top view or in the 3D view; turn it with <kbd>Q</kbd> / <kbd>E</kbd>.</li>
+        <li>Give the variant a name and a license, then <b>Save variant…</b>.</li>
+      </ol>
+      <p class="muted small">The editor reads only your own copy of the game, on your computer. It has no network access,
+        uploads nothing and contains no game data. A variant file holds only your changes – never parts of the game.</p>
+    </div>
+    <div id="view2dWrap" class="view" hidden><canvas id="view2d"></canvas><div class="hint" id="hint2d">Drag: move · Q/E: turn 15° (Shift: 1°) · Wheel: zoom · Right drag: pan · Del: back to original</div></div>
+    <div id="view3dWrap" class="view" hidden><canvas id="view3d"></canvas>
+      <div class="hint" id="hint3d">Drag a base: move · Left drag: orbit · Right drag: pan · Wheel: zoom</div>
+      <div class="viewbar"><button id="btnEye" title="Look from a walker's eye height at the selection (W/A/S/D to walk, drag to look)">VT eye height</button><button id="btnOrbit" hidden>Orbit view</button></div>
+      <div class="note" id="no3d" hidden>The 3D preview needs WebGL, which this browser does not offer. The top view works without it.</div>
+    </div>
+  </section>
+
+  <aside id="props">
+    <section class="box" id="selBox">
+      <h2 id="selTitle">Nothing selected</h2>
+      <div id="selBody" hidden>
+        <div class="grid2">
+          <label class="field"><span>X (m)</span><input id="pX" type="number" step="1" min="0" max="14000"></label>
+          <label class="field"><span>Z (m)</span><input id="pZ" type="number" step="1" min="0" max="14000"></label>
+          <label class="field"><span>Heading (°)</span><input id="pYaw" type="number" step="1"></label>
+          <div class="field"><span>Turn</span><div class="row"><button id="pRotL">−15°</button><button id="pRotR">+15°</button></div></div>
+        </div>
+        <label class="field" id="pSideF"><span>Side</span><select id="pSide"><option value="0">Side 0</option><option value="1">Side 1</option><option value="2">Neutral</option></select></label>
+        <label class="field" id="pStrF"><span>Strength</span><select id="pStr"></select></label>
+        <p class="muted small" id="pInfo"></p>
+        <button id="pRevert" class="danger">Back to original</button>
+      </div>
+    </section>
+    <section class="box">
+      <h2>File check</h2>
+      <div id="check" class="muted small">No variant yet.</div>
+      <pre id="preview" class="small" hidden></pre>
+    </section>
+  </aside>
+</main>
+<div id="toast" role="status" hidden></div>
+
+<script src="vendor/three/three.classic.js"></script>
+<script src="js/core/xdvdfs.js"></script>
+<script src="js/core/mapvar.js"></script>
+<script src="js/core/locdata.js"></script>
+<script src="js/app/scene.js"></script>
+<script src="js/app/view2d.js"></script>
+<script src="js/app/view3d.js"></script>
+<script src="js/app/app.js"></script>
+</body>
+</html>

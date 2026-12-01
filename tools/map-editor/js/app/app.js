@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// app.js - the Map Editor page: open your own game, pick a map, edit in the
+// top view and the 3D view, save a cleaned map variant file.
+(function () {
+  'use strict';
+  const { mapvar: MV, locdata: LD, scene: SC, view2d: V2, view3d: V3 } = globalThis.SBME;
+  const XD = globalThis.SBTS.xdvdfs; // js/core/xdvdfs.js is the Texture Studio's reader, kept identical
+  const EDITOR_VERSION = '0.1.0';
+  const $ = (id) => document.getElementById(id);
+  const ROT_STEP = 1500, ROT_FINE = 100; // hundredths of a degree
+
+  const state = {
+    game: null, gameLabel: '', md: null, map: -1, mode: 0, view: 'split',
+    variant: newVariant(-1), sel: null, lastBody: null, fromFile: false, counts: [],
+  };
+
+  function newVariant(map) {
+    const v = MV.emptyVariant();
+    v.map = map;
+    v.license = 'CC-BY-SA-4.0';
+    return v;
+  }
+
+  // ------------------------------------------------------------------ messages
+  let toastTimer = 0;
+  function toast(msg, bad) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.className = bad ? 'bad' : '';
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 7000 : 3500);
+  }
+
+  // ------------------------------------------------------------------ views
+  const cb = {
+    onSelect(sel) { state.sel = sel; update(); },
+    onMove(sel, x, z, phase) {
+      if (phase === 'end' || !state.md) return;
+      const msg = SC.edit.move(state.variant, state.md, sel, x, z);
+      if (msg) { toast(msg, true); return; }
+      update();
+    },
+    onEyeMode(on) { $('btnEye').hidden = on; $('btnOrbit').hidden = !on; },
+  };
+  const v2 = new V2.View2D($('view2d'), cb);
+  const v3 = new V3.View3D($('view3d'), cb);
+  if (!v3.ok) $('no3d').hidden = false;
+
+  function setView(view) {
+    state.view = view;
+    for (const b of document.querySelectorAll('#viewSeg button')) b.classList.toggle('active', b.dataset.view === view);
+    const have = !!state.md;
+    $('view2dWrap').hidden = !have || view === '3d';
+    $('view3dWrap').hidden = !have || view === 'top';
+    $('views').classList.toggle('split', view === 'split');
+  }
+
+  // ------------------------------------------------------------------ game
+  async function openGame(source, label) {
+    try {
+      const g = await LD.openGame(source);
+      state.game = g;
+      state.gameLabel = label;
+      state.counts = [];
+      for (let m = 0; m < LD.MAPS; m++) {
+        try { state.counts.push(LD.readObjects(g.xbe, m).filter((o) => o.kind === 'base').length); } catch (e) { state.counts.push(-1); }
+      }
+      const sel = $('mapSel');
+      sel.textContent = '';
+      state.counts.forEach((n, m) => {
+        const o = document.createElement('option');
+        o.value = String(m);
+        o.textContent = 'Map ' + m + (n > 0 ? ' – ' + n + ' bases' : n === 0 ? ' – no bases' : ' – unreadable');
+        o.disabled = n < 0;
+        sel.appendChild(o);
+      });
+      $('mapPick').hidden = false; $('modePick').hidden = false; $('viewSeg').hidden = false;
+      $('welcome').hidden = true;
+      const want = state.variant.map >= 0 ? state.variant.map : Math.max(0, state.counts.findIndex((n) => n > 0));
+      await selectMap(want, true);
+      toast('Opened ' + label + '.');
+    } catch (e) {
+      if (!(e instanceof LD.GameDataError) && !/XDVDFS|Xbox game image|incomplete/i.test(e.message)) console.error(e);
+      toast(e.message, true);
+    }
+  }
+
+  async function selectMap(m, keepVariant) {
+    if (!state.game) return;
+    state.md = await LD.loadMap(state.game, m);
+    state.map = m;
+    $('mapSel').value = String(m);
+    state.sel = null;
+    if (state.variant.map !== m) {
+      if (!keepVariant && hasChanges()) {
+        if (!window.confirm('The variant is for map ' + state.variant.map + '. Start a new variant for map ' + m + '? (Unsaved changes are lost.)')) {
+          $('mapSel').value = String(state.variant.map);
+          state.md = await LD.loadMap(state.game, state.variant.map);
+          state.map = state.variant.map;
+          update();
+          return;
+        }
+      }
+      if (!keepVariant || state.variant.map < 0 || !hasChanges()) {
+        const keep = state.variant;
+        state.variant = newVariant(m);
+        for (const k of ['name', 'author', 'license', 'description', 'modes']) state.variant[k] = keep[k];
+        state.lastBody = null; state.fromFile = false;
+      }
+    }
+    setView(state.view);
+    fillCtcSelects();
+    syncForm();
+    update();
+  }
+
+  function hasChanges() {
+    const v = state.variant;
+    return v.bases.length > 0 || v.starts.length > 0 || !!v.ctc_home || !!v.time_limit_s;
+  }
+
+  function readerFromFile(file) {
+    return { size: file.size, read: async (off, len) => new Uint8Array(await file.slice(off, off + len).arrayBuffer()) };
+  }
+
+  $('btnOpenImage').addEventListener('click', () => $('imgInput').click());
+  $('imgInput').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try { await openGame(await LD.imageSource(readerFromFile(f), XD), f.name); } catch (err) { toast(err.message, true); }
+  });
+  $('btnOpenGameDir').addEventListener('click', () => { $('openMore').open = false; $('gameDirInput').click(); });
+  $('gameDirInput').addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files);
+    e.target.value = '';
+    if (!files.length) return;
+    const entries = files.map((f) => ({ path: f.webkitRelativePath || f.name, file: f }));
+    const top = (files[0].webkitRelativePath || '').split('/')[0] || 'folder';
+    await openGame(LD.folderSource(entries, async (f) => new Uint8Array(await f.arrayBuffer())), top);
+  });
+  $('mapSel').addEventListener('change', (e) => selectMap(Number(e.target.value), false));
+  $('modeSel').addEventListener('change', (e) => { state.mode = Number(e.target.value); if (state.sel && state.sel.kind === 'start' && state.mode !== 1) state.sel = null; update(); });
+  for (const b of document.querySelectorAll('#viewSeg button')) b.addEventListener('click', () => setView(b.dataset.view));
+
+  // ------------------------------------------------------------------ variant form
+  function fillCtcSelects() {
+    for (const id of ['fCtc0', 'fCtc1']) {
+      const s = $(id);
+      s.textContent = '';
+      for (const b of state.md ? state.md.bases : []) {
+        const o = document.createElement('option');
+        o.value = String(b.baseId); o.textContent = 'Base ' + b.baseId;
+        s.appendChild(o);
+      }
+    }
+  }
+  function syncForm() {
+    const v = state.variant;
+    $('fName').value = v.name;
+    $('fAuthor').value = v.author;
+    const known = ['CC-BY-SA-4.0', 'CC-BY-4.0', 'CC0-1.0'];
+    $('fLicense').value = known.includes(v.license) ? v.license : 'other';
+    $('fLicenseOther').hidden = known.includes(v.license);
+    if (!known.includes(v.license)) $('fLicenseOther').value = v.license;
+    $('fDesc').value = v.description;
+    for (const c of document.querySelectorAll('#fModes input')) c.checked = !!(v.modes & Number(c.value));
+    $('fTimeOn').checked = !!v.time_limit_s;
+    $('fTime').disabled = !v.time_limit_s;
+    if (v.time_limit_s) $('fTime').value = String(Math.round(v.time_limit_s / 60));
+    const home = v.ctc_home || (state.md && state.md.ctc ? state.md.ctc.home : null);
+    $('fCtcOn').checked = !!v.ctc_home;
+    for (const k of [0, 1]) { $('fCtc' + k).disabled = !v.ctc_home; if (home) $('fCtc' + k).value = String(home[k]); }
+  }
+  const onText = (id, key) => $(id).addEventListener('input', () => { state.variant[key] = $(id).value; update(); });
+  onText('fName', 'name');
+  onText('fAuthor', 'author');
+  onText('fDesc', 'description');
+  $('fLicense').addEventListener('change', () => {
+    const v = $('fLicense').value;
+    $('fLicenseOther').hidden = v !== 'other';
+    state.variant.license = v === 'other' ? $('fLicenseOther').value.trim() : v;
+    update();
+  });
+  $('fLicenseOther').addEventListener('input', () => { state.variant.license = $('fLicenseOther').value.trim(); update(); });
+  for (const c of document.querySelectorAll('#fModes input')) c.addEventListener('change', () => {
+    let m = 0;
+    for (const x of document.querySelectorAll('#fModes input')) if (x.checked) m |= Number(x.value);
+    if (!m) { c.checked = true; toast('A variant needs at least one mode.', true); return; }
+    state.variant.modes = m;
+    update();
+  });
+  const timeFromForm = () => {
+    if (!$('fTimeOn').checked) { state.variant.time_limit_s = 0; return; }
+    const min = Math.round(Number($('fTime').value) || 15);
+    state.variant.time_limit_s = Math.min(MV.TIME_MAX_S, Math.max(MV.TIME_MIN_S, min * 60));
+  };
+  $('fTimeOn').addEventListener('change', () => { $('fTime').disabled = !$('fTimeOn').checked; timeFromForm(); update(); });
+  $('fTime').addEventListener('change', () => { timeFromForm(); update(); });
+  const ctcFromForm = () => {
+    if (!$('fCtcOn').checked) { state.variant.ctc_home = null; return true; }
+    const a = Number($('fCtc0').value), b = Number($('fCtc1').value);
+    if (!Number.isInteger(a) || !Number.isInteger(b) || $('fCtc0').value === '' || $('fCtc1').value === '') { state.variant.ctc_home = null; return false; }
+    if (a === b) { toast('Container A and B need two different home bases.', true); return false; }
+    state.variant.ctc_home = [a, b];
+    return true;
+  };
+  $('fCtcOn').addEventListener('change', () => { for (const k of [0, 1]) $('fCtc' + k).disabled = !$('fCtcOn').checked; ctcFromForm(); update(); });
+  // picking the other container's base swaps the two
+  const ctcPrev = ['', ''];
+  for (const k of [0, 1]) {
+    $('fCtc' + k).addEventListener('focus', () => { ctcPrev[k] = $('fCtc' + k).value; });
+    $('fCtc' + k).addEventListener('change', () => {
+      const other = $('fCtc' + (1 - k));
+      if (other.value === $('fCtc' + k).value) other.value = ctcPrev[k] || (state.variant.ctc_home ? String(state.variant.ctc_home[k]) : '');
+      ctcPrev[k] = $('fCtc' + k).value;
+      ctcFromForm();
+      update();
+    });
+  }
+
+  // ------------------------------------------------------------------ selection panel
+  function fillStrength() {
+    const s = $('pStr');
+    if (s.options.length) return;
+    const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); };
+    add('orig', 'Original');
+    for (let k = 10; k <= 490; k += 10) add(String(k), String(k));
+    add('999', 'Invulnerable');
+  }
+  fillStrength();
+  const SIDE_NAME = (s) => (s === 0 ? 'side 0' : s === 1 ? 'side 1' : 'neutral');
+
+  function updateSelPanel(d) {
+    const sel = state.sel;
+    const item = sel ? (sel.kind === 'base' ? d.bases : d.allStarts).find((x) => x.id === sel.id) : null;
+    $('selBody').hidden = !item;
+    if (!item) { $('selTitle').textContent = 'Nothing selected'; return; }
+    const isBase = sel.kind === 'base';
+    $('selTitle').textContent = (isBase ? 'Base ' : 'Start point ') + sel.id + (item.changed ? ' (changed)' : '');
+    const act = document.activeElement;
+    const setNum = (id, v) => { if (act !== $(id)) $(id).value = String(v); };
+    setNum('pX', Math.round(item.x / 100));
+    setNum('pZ', Math.round(item.z / 100));
+    setNum('pYaw', Math.round(SC.edit.yaw(state.variant, state.md, sel) / 100));
+    $('pSideF').hidden = !isBase; $('pStrF').hidden = !isBase;
+    if (isBase) {
+      const e = state.variant.bases.find((x) => x.id === sel.id);
+      $('pSide').textContent = '';
+      const so = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; $('pSide').appendChild(o); };
+      so('orig', 'Original (' + SIDE_NAME(item.origSide) + ')'); so('0', 'Side 0'); so('1', 'Side 1'); so('2', 'Neutral');
+      $('pSide').value = e && (e.set & MV.SET.SIDE) ? String(e.side) : 'orig';
+      $('pStr').options[0].textContent = 'Original (' + (item.origStrength === 999 ? 'invulnerable' : item.origStrength) + ')';
+      $('pStr').value = e && (e.set & MV.SET.STRENGTH) ? String(e.strength) : 'orig';
+      $('pInfo').textContent = 'Buildings within ' + MV.PART_RADIUS_CM / 100 + ' m of the base move and turn with it.';
+    } else {
+      $('pInfo').textContent = state.md.ground ? 'The height follows the ground of your copy.' : 'Without ground data the original height stays.';
+    }
+  }
+  const selEdit = (fn) => {
+    if (!state.sel || !state.md) return;
+    const msg = fn();
+    if (msg) toast(msg, true);
+    update();
+  };
+  $('pX').addEventListener('change', () => selEdit(() => { const it = curItem(); return SC.edit.move(state.variant, state.md, state.sel, Number($('pX').value) * 100, it.z); }));
+  $('pZ').addEventListener('change', () => selEdit(() => { const it = curItem(); return SC.edit.move(state.variant, state.md, state.sel, it.x, Number($('pZ').value) * 100); }));
+  $('pYaw').addEventListener('change', () => selEdit(() => SC.edit.setYaw(state.variant, state.md, state.sel, Math.round(Number($('pYaw').value) * 100))));
+  $('pRotL').addEventListener('click', () => selEdit(() => SC.edit.rotate(state.variant, state.md, state.sel, -ROT_STEP)));
+  $('pRotR').addEventListener('click', () => selEdit(() => SC.edit.rotate(state.variant, state.md, state.sel, ROT_STEP)));
+  $('pSide').addEventListener('change', () => selEdit(() => SC.setBaseSide(state.variant, state.md, state.sel.id, $('pSide').value === 'orig' ? null : Number($('pSide').value))));
+  $('pStr').addEventListener('change', () => selEdit(() => SC.setBaseStrength(state.variant, state.md, state.sel.id, $('pStr').value === 'orig' ? null : Number($('pStr').value))));
+  $('pRevert').addEventListener('click', () => selEdit(() => SC.edit.revert(state.variant, state.sel)));
+  function curItem() {
+    const d = SC.display(state.md, state.variant, state.mode);
+    return (state.sel.kind === 'base' ? d.bases : d.allStarts).find((x) => x.id === state.sel.id);
+  }
+
+  // keyboard (not while typing)
+  document.addEventListener('keydown', (e) => {
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || !state.md) return;
+    const k = e.key.toLowerCase();
+    if (k === 'escape') { state.sel = null; update(); return; }
+    if (k === 'f' && document.activeElement === $('view2d')) { v2.fit(); v2.render(); return; }
+    if (!state.sel) return;
+    if (k === 'q' || k === 'e') { e.preventDefault(); selEdit(() => SC.edit.rotate(state.variant, state.md, state.sel, (k === 'q' ? -1 : 1) * (e.shiftKey ? ROT_FINE : ROT_STEP))); }
+    else if (k === 'delete' || k === 'backspace') { e.preventDefault(); selEdit(() => SC.edit.revert(state.variant, state.sel)); }
+  });
+
+  // ------------------------------------------------------------------ lists
+  function renderLists(d) {
+    const bl = $('baseList');
+    bl.textContent = '';
+    for (const b of d.bases) {
+      const li = document.createElement('li');
+      li.dataset.kind = 'base'; li.dataset.id = String(b.id);
+      li.className = (state.sel && state.sel.kind === 'base' && state.sel.id === b.id ? 'sel ' : '') + (b.changed ? 'changed' : '');
+      li.innerHTML = '<span class="dot"></span><span class="t"></span><span class="s muted small"></span>';
+      li.querySelector('.dot').style.background = V2.sideColor(b.side);
+      li.querySelector('.t').textContent = 'Base ' + b.id + (d.ctcHome && d.ctcHome.indexOf(b.id) >= 0 ? (d.ctcHome[0] === b.id ? ' · home A' : ' · home B') : '');
+      li.querySelector('.s').textContent = b.changed ? 'changed' : '';
+      bl.appendChild(li);
+    }
+    $('nBases').textContent = d.bases.length ? '(' + state.variant.bases.length + ' of ' + MV.MAX_BASES + ' changes)' : '(none on this map)';
+    const sl = $('startList');
+    sl.textContent = '';
+    for (const s of d.allStarts) {
+      const li = document.createElement('li');
+      li.dataset.kind = 'start'; li.dataset.id = String(s.id);
+      li.className = (state.sel && state.sel.kind === 'start' && state.sel.id === s.id ? 'sel ' : '') + (s.changed ? 'changed' : '');
+      li.innerHTML = '<span class="dot start"></span><span class="t"></span><span class="s muted small"></span>';
+      li.querySelector('.t').textContent = 'Start ' + s.id;
+      li.querySelector('.s').textContent = s.changed ? 'changed' : '';
+      sl.appendChild(li);
+    }
+    $('nStarts').textContent = state.md.starts ? (state.mode === 1 ? '' : '(shown in Battle Royal)') : '(no start file)';
+  }
+  for (const id of ['baseList', 'startList']) {
+    $(id).addEventListener('click', (e) => {
+      const li = e.target.closest('li');
+      if (!li) return;
+      const sel = { kind: li.dataset.kind, id: Number(li.dataset.id) };
+      if (sel.kind === 'start' && state.mode !== 1) { state.mode = 1; $('modeSel').value = '1'; }
+      state.sel = sel;
+      const d = SC.display(state.md, state.variant, state.mode);
+      const it = (sel.kind === 'base' ? d.bases : d.allStarts).find((x) => x.id === sel.id);
+      if (it) { v2.focus(it.x, it.z); v3.focus(it.x, it.z); }
+      update();
+    });
+  }
+
+  // ------------------------------------------------------------------ file check, save, open
+  function updateCheck(d) {
+    const v = state.variant;
+    const box = $('check');
+    const notes = [];
+    if (d.missing.length) notes.push('Not on this map (the game skips them): base ' + d.missing.join(', ') + '.');
+    if (d.startsMissing) notes.push('This map has no Battle Royal start file; start point changes are skipped.');
+    let text = null;
+    if (!v.name.trim() || !v.license) {
+      box.className = 'small warn';
+      box.textContent = 'Add a name and a license to save.';
+      $('btnSave').disabled = true;
+    } else {
+      try {
+        const c = MV.checksum(v);
+        text = c.text;
+        box.className = 'small ok';
+        box.textContent = 'OK – checksum ' + c.hash64 + ' · ' + v.bases.length + ' bases, ' + v.starts.length + ' start points' +
+          (v.ctc_home ? ', container homes' : '') + (v.time_limit_s ? ', time limit' : '') + '.';
+        $('btnSave').disabled = false;
+      } catch (e) {
+        box.className = 'small bad';
+        box.textContent = e.message;
+        $('btnSave').disabled = true;
+      }
+    }
+    for (const n of notes) { const p = document.createElement('div'); p.className = 'warn'; p.textContent = n; box.appendChild(p); }
+    $('preview').hidden = !text;
+    if (text) $('preview').textContent = text;
+    $('fVersion').textContent = 'Version ' + v.variant_version + (state.fromFile ? ' (opened from a file)' : '') + ' · counts up when you save changes.';
+  }
+
+  function slug(name) {
+    const s = name.normalize('NFKD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 40);
+    return s || 'map-variant';
+  }
+  function download(name, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  function save() {
+    const v = state.variant;
+    const body = SC.body(v);
+    if (body === null) { updateCheck(SC.display(state.md, v, state.mode)); return null; }
+    if (state.lastBody !== null && body !== state.lastBody && v.variant_version < 1000000) v.variant_version++;
+    const c = MV.checksum(v);
+    const back = MV.check(new TextEncoder().encode(c.text)); // read back with the same rules as the game
+    if (!back.ok || back.hash64 !== c.hash64) { toast('Internal check failed: ' + (back.error || 'checksum'), true); return null; }
+    state.lastBody = body;
+    const name = slug(v.name) + '.sbmv.json';
+    download(name, c.text);
+    toast('Saved ' + name + ' – checksum ' + c.hash64 + '.');
+    update();
+    return { name, hash64: c.hash64, text: c.text };
+  }
+  $('btnSave').addEventListener('click', save);
+  $('btnNew').addEventListener('click', () => {
+    if (hasChanges() && !window.confirm('Discard the current changes and start a new variant?')) return;
+    state.variant = newVariant(state.map);
+    state.lastBody = null; state.fromFile = false; state.sel = null;
+    syncForm();
+    update();
+  });
+  $('btnOpenVar').addEventListener('click', () => $('varInput').click());
+  $('varInput').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > MV.MAX_FILE) { toast('This file is too large for a map variant (max. 64 KB).', true); return; }
+    await openVariantBytes(new Uint8Array(await f.arrayBuffer()), f.name);
+  });
+  async function openVariantBytes(bytes, name) {
+    const r = MV.check(bytes);
+    if (!r.ok) { toast(name + ': not a valid map variant – ' + r.error, true); return false; }
+    state.variant = r.variant;
+    state.lastBody = SC.body(r.variant);
+    state.fromFile = true;
+    state.sel = null;
+    if (state.game && state.map !== r.variant.map) await selectMap(r.variant.map, true);
+    syncForm();
+    update();
+    toast('Opened ' + name + ' (map ' + r.variant.map + ', checksum ' + r.hash64 + ').');
+    return true;
+  }
+
+  // ------------------------------------------------------------------ update
+  function update() {
+    if (!state.md) { updateCheck({ missing: [], startsMissing: false }); return; }
+    const d = SC.display(state.md, state.variant, state.mode);
+    if (state.sel && !(state.sel.kind === 'base' ? d.bases : d.allStarts).some((x) => x.id === state.sel.id)) state.sel = null;
+    v2.set(d, state.sel);
+    v3.set(d, state.sel);
+    renderLists(d);
+    updateSelPanel(d);
+    updateCheck(d);
+  }
+
+  $('btnEye').addEventListener('click', () => {
+    if (!state.md) return;
+    const d = SC.display(state.md, state.variant, state.mode);
+    const it = state.sel ? (state.sel.kind === 'base' ? d.bases : d.allStarts).find((x) => x.id === state.sel.id) : null;
+    const at = it || d.bases[0] || { x: 700000, z: 700000, yaw: 0 };
+    // stand a little behind the selection, looking at it
+    const back = it && state.sel.kind === 'base' ? 15000 : 3000;
+    v3.eyeAt(at.x - Math.sin(at.yaw) * back, at.z - Math.cos(at.yaw) * back, at.yaw);
+    cb.onEyeMode(true);
+    $('view3d').focus();
+  });
+  $('btnOrbit').addEventListener('click', () => {
+    const it = state.sel && curItem();
+    v3.orbitAt(it ? it.x : undefined, it ? it.z : undefined);
+    cb.onEyeMode(false);
+  });
+
+  window.addEventListener('beforeunload', (e) => {
+    if (hasChanges() && SC.body(state.variant) !== state.lastBody) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  $('ver').textContent = 'v' + EDITOR_VERSION;
+  setView('split');
+  update();
+
+  globalThis.SBME.app = { state, update, save, openVariantBytes, selectMap, openGame, v2, v3, EDITOR_VERSION, setView };
+})();

@@ -28,3 +28,22 @@ test('repository check catches game data, binaries, paths and secrets', () => {
   }
   assert.ok(check([f('e.md', 'a Forbidden-Word here')], [/forbidden-word/i]).length === 1);
 });
+
+test('vendor files: only in tools/<tool>/vendor/<name>/, listed with their SHA-256, may be larger', () => {
+  const crypto = require('crypto');
+  const big = Buffer.from('const a = 1;\n'.repeat(32 * 1024) + '// local word here\n');
+  const sha = crypto.createHash('sha256').update(big).digest('hex');
+  const man = JSON.stringify({ files: { 'lib.js': sha, LICENSE: crypto.createHash('sha256').update('MIT').digest('hex') } });
+  const ok = check([f('tools/t/vendor/lib/vendor.json', man), f('tools/t/vendor/lib/lib.js', big), f('tools/t/vendor/lib/LICENSE', 'MIT')], [/local word/i]);
+  assert.deepStrictEqual(ok, []);
+  const bad = check([
+    f('tools/t/vendor/lib/vendor.json', man),
+    f('tools/t/vendor/lib/lib.js', Buffer.concat([big, Buffer.from('changed')])),
+    f('tools/t/vendor/lib/extra.js', 'x'),
+    f('tools/t/js/vendor/x.js', 'x'),
+  ], []).join('\n');
+  assert.match(bad, /lib\.js: vendor file differs/);
+  assert.match(bad, /lib\.js: file too large/);
+  assert.match(bad, /extra\.js: vendor file not listed/);
+  assert.match(bad, /js\/vendor\/x\.js: vendor code only/);
+});

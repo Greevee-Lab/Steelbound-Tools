@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Game data reader and edit model tests with a self-made mini game only.
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const LD = require('../js/core/locdata.js');
+const XD = require('../js/core/xdvdfs.js');
+const MV = require('../js/core/mapvar.js');
+const SC = require('../js/app/scene.js');
+const SG = require('./synthetic-game.js');
+
+const memReader = (buf) => ({ size: buf.length, read: async (o, l) => new Uint8Array(buf.buffer, buf.byteOffset + o, l) });
+
+async function openSynthetic(opts) {
+  const { image } = SG.syntheticGame(opts);
+  return LD.openGame(await LD.imageSource(memReader(image), XD));
+}
+
+test('image: recognises the made-up release and reads maps, starts, ground, container tables', async () => {
+  const g = await openSynthetic();
+  const m0 = await LD.loadMap(g, 0);
+  assert.equal(m0.bases.length, 3);
+  assert.equal(m0.parts.length, 15);
+  assert.deepEqual(m0.bases.map((b) => b.baseId), [0, 1, 2]);
+  assert.deepEqual(m0.bases.map((b) => b.strength), [300, 999, 120]);
+  assert.equal(m0.bases[0].x, 300000);
+  assert.ok(m0.starts && m0.starts.length === 10 && m0.startsEnabled);
+  assert.ok(m0.ground && m0.ground.length === LD.GRID * LD.GRID);
+  assert.ok(Math.abs(LD.heightAt(m0.ground, 0, 0) - SG.groundHeight(0, 0, 0)) < 0.01);
+  assert.ok(Math.abs(LD.heightAt(m0.ground, 5000 * 10, 5000 * 20) - SG.groundHeight(10, 20, 0)) < 0.01);
+  assert.deepEqual(m0.ctc.home, [0, 2]);
+  assert.equal(m0.ctc.sides[0], 1);
+  const m1 = await LD.loadMap(g, 1);
+  assert.equal(m1.ground, null, 'no ground file -> flat');
+  assert.deepEqual(m1.bases.map((b) => b.baseId), [0, 3]);
+  const m2 = await LD.loadMap(g, 2);
+  assert.equal(m2.starts, null, 'no start file');
+  const m9 = await LD.loadMap(g, 9);
+  assert.equal(m9.bases.length, 0);
+});
+
+test('image: other releases and other games are refused', async () => {
+  await assert.rejects(openSynthetic({ badCall: true }), /not supported/);
+  await assert.rejects(openSynthetic({ titleId: 0x43430002 }), /Steel Battalion/);
+  await assert.rejects(openSynthetic({ titleId: 0x12345678 }), /not Line of Contact/);
+  await assert.rejects(LD.imageSource(memReader(Buffer.alloc(200000)), XD), /not an Xbox game image/);
+});
+
+test('unpacked folder: picked game folder or its parent, case-insensitive', async () => {
+  const { tree } = SG.syntheticGame();
+  const entries = [];
+  const walk = (node, p) => { for (const k of Object.keys(node)) { const v = node[k]; if (Buffer.isBuffer(v)) entries.push({ path: p + k, file: v }); else walk(v, p + k + '/'); } };
+  walk(tree, 'MyGames/LoC/');
+  entries.push({ path: 'MyGames/other/default.xbe.txt', file: Buffer.from('x') });
+  const src = LD.folderSource(entries, async (b) => new Uint8Array(b));
+  const g = await LD.openGame(src);
+  const m0 = await LD.loadMap(g, 0);
+  assert.equal(m0.bases.length, 3);
+  assert.ok(m0.ground);
+});
+
+test('parsers refuse damaged data', () => {
+  assert.throws(() => LD.parseXbe(new Uint8Array(100)), /not an Xbox program/);
+  assert.equal(LD.parseGround(new Uint8Array(10)), null);
+  const g = SG.gnd(0);
+  g.writeFloatLE(NaN, 400);
+  assert.equal(LD.parseGround(new Uint8Array(g)), null);
+  assert.equal(LD.parseRstart(new Uint8Array(10)), null);
+});
+
+test('edit model: move, turn, side, strength, revert; buildings follow; limits', async () => {
+  const g = await openSynthetic();
+  const md = await LD.loadMap(g, 0);
+  const v = MV.emptyVariant();
+  Object.assign(v, { map: 0, name: 'Edit test', license: 'CC0-1.0' });
+  assert.equal(SC.moveBase(v, md, 1, 500000.4, 600000.6), '');
+  assert.deepEqual(v.bases[0], { id: 1, set: MV.SET.POS, x_cm: 500000, z_cm: 600001, yaw_cdeg: 0, side: 0, strength: 0 });
+  let d = SC.display(md, v, 0);
+  const b1 = d.bases.find((b) => b.id === 1);
+  assert.deepEqual([b1.x, b1.z, b1.ox], [500000, 600001, 700000]);
+  assert.equal(d.parts.filter((p) => p.moved).length, 5, 'ring + core building moved');
+  // moving back to the original clears the change
+  SC.moveBase(v, md, 1, 700000, 900000);
+  assert.equal(v.bases.length, 0);
+  // turn: Q/E steps, wrap around, back to original clears
+  SC.rotateBase(v, md, 0, -1500);
+  assert.equal(v.bases[0].yaw_cdeg, 34500);
+  SC.rotateBase(v, md, 0, 1500);
+  assert.equal(v.bases.length, 0);
+  // side and strength: explicit values, null = original
+  SC.setBaseSide(v, md, 2, 0);
+  SC.setBaseStrength(v, md, 2, 999);
+  d = SC.display(md, v, 0);
+  assert.equal(d.bases.find((b) => b.id === 2).side, 0);
+  assert.equal(d.bases.find((b) => b.id === 2).strength, 999);
+  assert.equal(SC.display(md, v, 2).bases.find((b) => b.id === 1).side, 0, 'capture the container: side from the container table');
+  SC.setBaseSide(v, md, 2, null);
+  SC.setBaseStrength(v, md, 2, null);
+  assert.equal(v.bases.length, 0);
+  assert.match(SC.moveBase(v, md, 7, 1, 1), /not on this map/);
+  // start points: height follows the made-up ground
+  SC.moveStart(v, md, 3, 400000, 500000);
+  assert.equal(v.starts[0].set, MV.SET.POS | MV.SET.Y);
+  assert.equal(v.starts[0].y_cm, Math.round(LD.heightAt(md.ground, 400000, 500000)));
+  SC.rotateStart(v, md, 3, 9000);
+  assert.ok(v.starts[0].set & MV.SET.YAW);
+  assert.equal(SC.display(md, v, 1).starts.length, 10);
+  assert.equal(SC.display(md, v, 0).starts.length, 0, 'start points only in Battle Royal');
+  SC.revertStart(v, 3);
+  assert.equal(v.starts.length, 0);
+  // the result is a valid file that reads back the same
+  SC.moveBase(v, md, 0, 123456, 654321);
+  SC.setBaseSide(v, md, 0, 2);
+  const c = MV.checksum(v);
+  const r = MV.check(new Uint8Array(Buffer.from(c.text)));
+  assert.ok(r.ok && r.hash64 === c.hash64);
+});
+
+test('edit model: at most 16 bases change; body ignores the version number', () => {
+  const md = { map: 4, bases: Array.from({ length: 20 }, (_, i) => ({ kind: 'base', baseId: i, x: 100000 + i * 100000, z: 100000, yaw: 0, side: 0, strength: 100 })), parts: [], starts: null, ctc: null, ground: null };
+  const v = MV.emptyVariant();
+  Object.assign(v, { map: 4, name: 'Many', license: 'CC0-1.0' });
+  for (let i = 0; i < 16; i++) assert.equal(SC.setBaseSide(v, md, i, 1), '');
+  assert.match(SC.setBaseSide(v, md, 16, 1), /at most 16/);
+  assert.equal(SC.setBaseSide(v, md, 3, 0), '', 'changing an existing entry still works');
+  const a = SC.body(v);
+  v.variant_version = 7;
+  assert.equal(SC.body(v), a);
+});
+
+test('the disc image reader is the Texture Studio one, kept identical', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const a = fs.readFileSync(path.join(__dirname, '../js/core/xdvdfs.js'));
+  const b = fs.readFileSync(path.join(__dirname, '../../texture-studio/js/core/xdvdfs.js'));
+  assert.ok(a.equals(b), 'copy differs - update tools/map-editor/js/core/xdvdfs.js');
+});

@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// synthetic-game.js - a tiny self-made "Line of Contact" for the Map Editor
+// tests: a program file with made-up map tables at the places the editor reads,
+// made-up start point files and made-up ground (smooth hills from sine waves),
+// packed into a small Xbox disc image (XDVDFS). No game data: every number is
+// invented here; only the layout rules the editor looks for are the same.
+//
+// CLI: node tests/synthetic-game.js <out.iso>
+'use strict';
+const LD = require('../js/core/locdata.js');
+
+const SECTOR = 2048;
+const BASE = 0x10000;
+
+// Made-up maps: 0 = three bases with buildings + start file + ground,
+// 1 = two bases, no ground, 2 = one base, no start file, others empty.
+function mapSpec(m) {
+  if (m === 0) return { bases: [{ id: 0, x: 3000, z: 3000, yaw: 0, side: 0, str: 30 }, { id: 1, x: 7000, z: 9000, yaw: Math.PI, side: 1, str: 50 }, { id: 2, x: 10500, z: 4000, yaw: Math.PI / 2, side: 2, str: 12 }], ring: 180, starts: true, ground: true };
+  if (m === 1) return { bases: [{ id: 0, x: 2000, z: 12000, yaw: 0, side: 0, str: 20 }, { id: 3, x: 12000, z: 2000, yaw: -Math.PI / 2, side: 1, str: 20 }], ring: 120, starts: true, ground: false };
+  if (m === 2) return { bases: [{ id: 5, x: 7000, z: 7000, yaw: 0.25, side: 2, str: 40 }], ring: 90, starts: false, ground: true };
+  return { bases: [], ring: 0, starts: false, ground: false };
+}
+
+function obj(type, xm, zm, yaw, extra) {
+  const b = Buffer.alloc(LD.OBJ_SIZE);
+  b.writeUInt16LE(0x0101, 0);
+  b.writeUInt16LE(type, 2);
+  b.writeFloatLE(xm * 100, 0x0c);
+  b.writeFloatLE(0, 0x10);
+  b.writeFloatLE(zm * 100, 0x14);
+  b.writeFloatLE(yaw, 0x1c);
+  b.writeUInt16LE(extra && extra.id !== undefined ? extra.id : 0x7fff, 0x26);
+  b[0x28] = extra && extra.side !== undefined ? extra.side : 3;
+  b[0x29] = extra && extra.str !== undefined ? extra.str : 0;
+  b.writeUInt32LE(extra && extra.flags !== undefined ? extra.flags : 0, 0x2c);
+  return b;
+}
+
+// Objects of a made-up map; the last map's end marker is cut to 4 bytes (as at the end of a section)
+function mapObjects(m) {
+  const s = mapSpec(m);
+  const list = [];
+  for (let k = 0; k < 10; k++) list.push(obj(LD.TYPE_START, 500 + 50 * k, 500, 0, { flags: 4 })); // start placeholders
+  for (const b of s.bases) {
+    list.push(obj(LD.TYPE_BASE, b.x, b.z, b.yaw, { id: b.id, side: b.side, str: b.str, flags: LD.FLAG_BASE }));
+    LD.PART_TYPES.forEach((t, i) => {
+      const a = (i / 4) * Math.PI * 2 + 0.3;
+      list.push(obj(t, b.x + Math.sin(a) * s.ring, b.z + Math.cos(a) * s.ring, a, { flags: 0x400 }));
+    });
+    list.push(obj(LD.PART_TYPES[0], b.x + 20, b.z - 15, 0, { flags: 0x400 })); // core building
+  }
+  list.push(obj(0x3ce, 6000, 6000, 0)); // something else (not shown)
+  const end = Buffer.alloc(4);
+  end.writeUInt16LE(0xffff, 2);
+  return Buffer.concat(list.concat([end]));
+}
+
+function rstart(m) {
+  const b = Buffer.alloc(LD.RSTART_SIZE);
+  b.writeInt32LE(1, 0);
+  for (let k = 0; k < 10; k++) {
+    const a = (k / 10) * Math.PI * 2;
+    const o = 4 + 32 * k;
+    b.writeFloatLE((7000 + Math.sin(a) * 4000) * 100, o);
+    b.writeFloatLE(4000 + 100 * m, o + 4);
+    b.writeFloatLE((7000 + Math.cos(a) * 4000) * 100, o + 8);
+    b.writeFloatLE(a + Math.PI, o + 12);
+  }
+  return b;
+}
+
+// Ground height in cm for a made-up landscape (smooth hills), 3 planes like the real file
+function groundHeight(i, j, m) {
+  return 6000 + 2500 * Math.sin(i / 23 + m) * Math.cos(j / 31) + 1500 * Math.sin((i + j) / 47);
+}
+function gnd(m) {
+  const n = LD.GRID;
+  const b = Buffer.alloc(LD.GND_SIZE);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const k = j * n + i;
+    b.writeFloatLE(groundHeight(i, j, m), k * 4);
+    b.writeFloatLE(0, (n * n + k) * 4);
+    b.writeUInt32LE((k * 2654435761) >>> 0, (2 * n * n + k) * 4); // not floats, like the real third plane
+  }
+  return b;
+}
+
+// Program file. opts: {titleId, badCall, mapsInOwnSections}
+function xbe(opts) {
+  const o = opts || {};
+  const sections = [];
+  // code: the two calls the client hooks
+  const text = Buffer.alloc(0x2000, 0x90);
+  const textVa = 0x2e000;
+  for (const c of LD.CHECK_CALLS) {
+    const off = c.va - textVa;
+    text[off] = 0xe8;
+    text.writeInt32LE((c.target - (c.va + 5)) | 0, off + 1);
+  }
+  if (o.badCall) text[LD.CHECK_CALLS[1].va - textVa + 1] ^= 0x10;
+  sections.push({ name: '.text', va: textVa, data: text });
+  // map data: one section per map (the end marker of each map sits at the end of its section)
+  const ptrs = [];
+  let va = 0x300000;
+  for (let m = 0; m < LD.MAPS; m++) {
+    const d = mapObjects(m);
+    sections.push({ name: 'seg' + String(m).padStart(2, '0'), va, data: d });
+    ptrs.push(va);
+    va += Math.ceil((d.length + 0x100) / 0x1000) * 0x1000;
+  }
+  // tables
+  const dataVa = 0x22f000;
+  const data = Buffer.alloc(0x1000);
+  ptrs.forEach((p, m) => data.writeUInt32LE(p, LD.T_MAP_OBJECTS - dataVa + 4 * m));
+  for (let m = 0; m < LD.MAPS; m++) {
+    const ids = mapSpec(m).bases.map((b) => b.id);
+    data.writeInt32LE(ids[0] || 0, LD.T_CTC_HOME0 - dataVa + 4 * m);
+    data.writeInt32LE(ids[ids.length - 1] || 0, LD.T_CTC_HOME1 - dataVa + 4 * m);
+    for (let i = 0; i < LD.CTC_SIDES_PER_MAP; i++) data.writeInt32LE(i % 3 === 0 ? 1 : 0, LD.T_CTC_SIDES - dataVa + 4 * (m * LD.CTC_SIDES_PER_MAP + i));
+  }
+  sections.push({ name: '.data', va: dataVa, data });
+  // layout: header (0x1000) + sections
+  const head = Buffer.alloc(0x1000);
+  Buffer.from('XBEH', 'latin1').copy(head, 0);
+  head.writeUInt32LE(BASE, 0x104);
+  head.writeUInt32LE(BASE + 0x200, 0x118);
+  head.writeUInt32LE(sections.length, 0x11c);
+  head.writeUInt32LE(BASE + 0x300, 0x120);
+  head.writeUInt32LE(o.titleId || LD.LOC_TITLE_ID, 0x200 + 8);
+  Buffer.from('SYNTHETIC', 'utf16le').copy(head, 0x200 + 0xc);
+  head.writeUInt32LE(4, 0x200 + 0xa0);
+  let raw = 0x1000;
+  const parts = [head];
+  sections.forEach((s, k) => {
+    const h = 0x300 + k * 56;
+    head.writeUInt32LE(0, h);
+    head.writeUInt32LE(s.va, h + 4);
+    head.writeUInt32LE(s.data.length + 0x60, h + 8); // virtual size larger (zero filled), like the real file
+    head.writeUInt32LE(raw, h + 12);
+    head.writeUInt32LE(s.data.length, h + 16);
+    parts.push(s.data);
+    raw += s.data.length;
+  });
+  return Buffer.concat(parts);
+}
+
+// XDVDFS image from a tree {name: Buffer | {subtree}}
+function xiso(tree) {
+  const sectors = [];
+  let next = 33;
+  const alloc = (len) => { const s = next; next += Math.max(1, Math.ceil(len / SECTOR)); return s; };
+  function dir(node) {
+    const ents = Object.keys(node).map((name) => {
+      const v = node[name];
+      if (Buffer.isBuffer(v)) { const s = alloc(v.length); sectors.push([s, v]); return { name, sector: s, size: v.length, attr: 0x80 }; }
+      const d = dir(v);
+      return { name, sector: d.sector, size: d.size, attr: 0x10 };
+    });
+    let pos = 0;
+    const offs = ents.map((e) => { const q = pos; pos += Math.ceil((14 + e.name.length) / 4) * 4; return q; });
+    const t = Buffer.alloc(Math.max(SECTOR, Math.ceil(pos / SECTOR) * SECTOR), 0xff);
+    ents.forEach((e, i) => {
+      const q = offs[i];
+      t.writeUInt16LE(0, q);
+      t.writeUInt16LE(i + 1 < ents.length ? offs[i + 1] / 4 : 0, q + 2);
+      t.writeUInt32LE(e.sector, q + 4);
+      t.writeUInt32LE(e.size, q + 8);
+      t[q + 12] = e.attr;
+      t[q + 13] = e.name.length;
+      Buffer.from(e.name, 'latin1').copy(t, q + 14);
+    });
+    const s = alloc(t.length);
+    sectors.push([s, t]);
+    return { sector: s, size: pos };
+  }
+  const root = dir(tree);
+  const vd = Buffer.alloc(SECTOR);
+  Buffer.from('MICROSOFT*XBOX*MEDIA', 'latin1').copy(vd, 0);
+  vd.writeUInt32LE(root.sector, 0x14);
+  vd.writeUInt32LE(root.size, 0x18);
+  Buffer.from('MICROSOFT*XBOX*MEDIA', 'latin1').copy(vd, 0x7ec);
+  const img = Buffer.alloc(next * SECTOR);
+  vd.copy(img, 32 * SECTOR);
+  for (const [s, b] of sectors) b.copy(img, s * SECTOR);
+  return img;
+}
+
+// {tree, image}: the files of the made-up game and its disc image
+function syntheticGame(opts) {
+  const stg = {}, bump = {};
+  for (let m = 0; m < 3; m++) {
+    const s = mapSpec(m);
+    if (s.starts) stg['rstart' + String(m).padStart(2, '0') + '.rst'] = rstart(m);
+    if (s.ground) bump['map' + String(m).padStart(2, '0') + '.gnd'] = gnd(m);
+  }
+  const tree = { 'default.xbe': xbe(opts), media: { StgData: stg, BumpData: bump } };
+  return { tree, image: xiso(tree) };
+}
+
+module.exports = { mapSpec, mapObjects, rstart, gnd, groundHeight, xbe, xiso, syntheticGame };
+
+if (require.main === module) {
+  const out = process.argv[2];
+  if (!out) { console.error('usage: node tests/synthetic-game.js <out.iso>'); process.exit(2); }
+  require('fs').writeFileSync(out, syntheticGame().image);
+  console.log('wrote ' + out);
+}
