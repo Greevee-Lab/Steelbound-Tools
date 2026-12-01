@@ -193,7 +193,7 @@
         const lb = this.label(String(b.id), '#ffffff');
         lb.position.set(b.x / 100, y, -b.z / 100);
         g.add(lb);
-        this.markers.push({ o: lb, s: [0.06, 0.03], lift: H + 26 });
+        this.markers.push({ o: lb, s: [0.06, 0.03], lift: H + 10 });
         if (this.sel && this.sel.kind === 'base' && this.sel.id === b.id) {
           const ring = new T.Mesh(this.geo.ring, this.mat(selColor, { emissive: 0x6b5520 }));
           ring.position.set(b.x / 100, y + 2, -b.z / 100);
@@ -235,7 +235,7 @@
         const lb = this.label('S' + s.id, '#e8f5ea');
         lb.position.set(s.x / 100, y, -s.z / 100);
         g.add(lb);
-        this.markers.push({ o: lb, s: [0.05, 0.025], lift: 34 });
+        this.markers.push({ o: lb, s: [0.05, 0.025], lift: 20 });
         if (this.sel && this.sel.kind === 'start' && this.sel.id === s.id) {
           const ring = new T.Mesh(this.geo.ring, this.mat(selColor, { emissive: 0x6b5520 }));
           ring.position.set(s.x / 100, y + 1, -s.z / 100);
