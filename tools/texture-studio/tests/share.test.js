@@ -96,6 +96,8 @@ test('manifest links: written by buildPack, V15 yellow when wrong, older fields 
   assert.deepEqual(r({ gamebanana: 'http://gamebanana.com/mods/1' }), ['yellow V15 bad_link gamebanana']);
   assert.deepEqual(r({ gamebanana: 12 }), ['yellow V15 bad_link gamebanana']);
   assert.deepEqual(r({ source: 'ftp://x' }), ['yellow V15 bad_link source']);
+  for (const s of ['https://example.org/a b', 'https://exämple.org/', 'https://', 'https://x/"<>']) assert.deepEqual(r({ source: s }), ['yellow V15 bad_link source'], s);
+  assert.deepEqual(r({ gamebanana: 'https://gamebanana.com/mods/1\n' }), ['yellow V15 bad_link gamebanana']);
 });
 
 test('limits: license, author, AI answer, red verdict; mostly upscaled warns', () => {

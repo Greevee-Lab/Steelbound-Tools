@@ -18,7 +18,8 @@
   const ID_RE = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
   // PACK_FORMAT section 3 "links" (optional, V15 yellow when wrong).
   const GB_MOD_RE = /^https:\/\/gamebanana\.com\/mods\/[1-9][0-9]{0,9}$/;
-  const LINK_RE = /^https?:\/\/[^\s"<>]{1,500}$/;
+  // printable ASCII without space, quote and angle brackets (same in the launcher and sbpack.py)
+  const LINK_RE = /^https?:\/\/[\x21\x23-\x3b\x3d\x3f-\x7e]{1,500}$/;
   const CATEGORIES = ['font_hud', 'cockpit', 'ground', 'buildings', 'vehicles', 'effects', 'effect', 'menu', 'world', 'unknown'];
   const KINDS = ['ai', 'text', 'manual', 'mixed'];
   const VFMT = ['BC1', 'BC2', 'BC3', 'BC7', 'RGBA8'];
