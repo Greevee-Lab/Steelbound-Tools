@@ -177,6 +177,27 @@ async function main() {
         await ev('document.getElementById("btnOrbit").click(); SBME.app.setView("split")');
       }
       step('own copy: maps opened and pictured', true);
+      if (process.env.EDIT_MAP) {
+        // one real edit with your own copy: drag the first base, turn it, 5 min time limit, save
+        await ev('SBME.app.selectMap(' + Number(process.env.EDIT_MAP) + ', false)');
+        await sleep(500);
+        const id = await ev('SBME.app.state.md.bases[0].baseId');
+        await ev('document.querySelector(\'#baseList li[data-id="' + id + '"]\').click()');
+        await sleep(300);
+        const p = await ev('JSON.stringify(SBME.app.v2.screenOf("base", ' + id + '))').then(JSON.parse);
+        await dragOn('view2d', p, { x: p.x + 40, y: p.y - 25 });
+        await key('e'); await key('e');
+        await check('fTimeOn');
+        await setValue('fTime', '5');
+        await setValue('fName', 'Own copy test', 'input');
+        await setValue('fAuthor', 'tester', 'input');
+        await ev('document.getElementById("btnSave").click()');
+        const f = await waitDownload(/\.sbmv\.json$/);
+        const r = MV.check(new Uint8Array(fs.readFileSync(f)));
+        fs.copyFileSync(f, path.join(OUT, 'own_variant.sbmv.json'));
+        await shot('own_edit.png');
+        step('own copy: edited and saved a variant', r.ok && r.variant.bases.length === 1 && r.variant.time_limit_s === 300, { hash64: r.hash64, base: r.ok && r.variant.bases[0] });
+      }
       return;
     }
 
