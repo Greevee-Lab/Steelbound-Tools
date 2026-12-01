@@ -228,6 +228,65 @@ async function main() {
     step('SB pack built and validated in the studio', verdict === 'GREEN', { file: path.basename(sbPack), verdict, bytes: fs.statSync(sbPack).size });
     await sleep(300);
     await shot('shot_build_sb.png');
+
+    // ---- share on GameBanana: files only, no upload (folder picker replaced by the download fallback)
+    await ev('document.getElementById("bShare").click()');
+    await until('document.getElementById("shareDlg").open', 'share dialog');
+    const goBlocked = await ev('document.getElementById("sGo").disabled');
+    const needAi = await ev('/AI used/.test(document.getElementById("sChecks").textContent)');
+    const noPage = await ev('/no GameBanana game page yet/.test(document.getElementById("sSubmitInfo").textContent)');
+    await ev('document.getElementById("sAiNo").click()');
+    const goFree = await ev('!document.getElementById("sGo").disabled');
+    step('share: AI answer required, no game page -> hint instead of link', goBlocked && needAi && noPage && goFree, { goBlocked, needAi, noPage, goFree });
+    await ev('window.showDirectoryPicker = undefined; document.getElementById("sGo").click()');
+    const bundle = await waitDownload(/^tester\.synthetic-cockpit-1\.0\.0-gamebanana\.zip$/);
+    await until('!document.getElementById("sResult").hidden', 'share result');
+    {
+      const Z = require('../../js/core/zip.js');
+      const zr = await new Z.ZipReader(new Blob([fs.readFileSync(bundle)])).open();
+      const names = zr.entries.map((e) => e.name);
+      const f = 'tester.synthetic-cockpit-1.0.0-gamebanana/';
+      const up = await new Z.ZipReader(new Blob([await zr.read(f + 'tester.synthetic-cockpit-1.0.0.zip')])).open();
+      const upNames = up.entries.map((e) => e.name);
+      const inner = new Blob([await up.read('tester.synthetic-cockpit-1.0.0.sbpack')]);
+      const innerOk = inner.size === fs.statSync(sbPack).size && (await P.validatePack(inner, { game: 'sb' })).verdict === 'green';
+      const desc = new TextDecoder().decode(await zr.read(f + 'description_en.txt'));
+      const prev = names.filter((n) => n.startsWith(f + 'preview/'));
+      fs.writeFileSync(path.join(OUT, 'gamebanana_description_en.txt'), desc);
+      fs.writeFileSync(path.join(OUT, 'gamebanana_checklist.txt'), new TextDecoder().decode(await zr.read(f + 'checklist.txt')));
+      if (prev.length) fs.writeFileSync(path.join(OUT, 'gamebanana_preview-01.png'), await zr.read(prev[0]));
+      step('share: folder with upload zip (pack + README + LICENSE), description, checklist, previews',
+        upNames.join(',') === 'tester.synthetic-cockpit-1.0.0.sbpack,README.txt,LICENSE.txt' && innerOk &&
+        names.indexOf(f + 'description_en.txt') >= 0 && names.indexOf(f + 'checklist.txt') >= 0 && prev.length === 1 &&
+        /AI usage: no/.test(desc) && /does not provide, host or recommend/.test(desc),
+        { files: names.map((n) => n.slice(f.length)), upload: upNames, previews: prev.length });
+    }
+    await sleep(300);
+    await shot('shot_share_sb.png');
+    // the mod page address is stored for the project
+    await ev('(() => { const e = document.getElementById("sGb"); e.value = "https://www.gamebanana.com/mods/424242/"; e.dispatchEvent(new Event("input")); })()');
+    const stored = await ev('JSON.parse(localStorage.getItem("sbts.pref.projects"))["tester.synthetic-cockpit"].gb');
+    const carryWarn = await ev('/does not carry your mod page/.test(document.getElementById("sChecks").textContent)');
+    step('share: mod page stored for the pack project (normalized)', stored === 'https://gamebanana.com/mods/424242' && carryWarn, { stored, carryWarn });
+    await ev('document.getElementById("sClose").click()');
+    // next version of the same project: id fixed, version proposed, page goes into the manifest
+    await ev('document.getElementById("btnBuild").click()');
+    await until('document.getElementById("buildDlg").open', 'build dialog 2');
+    const proj = await ev('JSON.stringify({p: document.getElementById("bProject").value, v: document.getElementById("bVersion").value, ro: document.getElementById("bId").readOnly, gb: document.getElementById("bGb").value})');
+    await ev('document.getElementById("bVerMinor").click()');
+    const vMinor = await ev('document.getElementById("bVersion").value');
+    step('pack project: id fixed, next patch proposed, + minor', proj === JSON.stringify({ p: 'tester.synthetic-cockpit', v: '1.0.1', ro: true, gb: 'https://gamebanana.com/mods/424242' }) && vMinor === '1.1.0', { proj: JSON.parse(proj), vMinor });
+    await ev('document.getElementById("bGo").click()');
+    await until('!document.getElementById("bResult").hidden', 'build result 2', 60000);
+    const sbPack2 = await waitDownload(/^tester\.synthetic-cockpit-1\.1\.0\.sbpack$/);
+    {
+      const r2 = await P.validatePack(new Blob([fs.readFileSync(sbPack2)]), { game: 'sb' });
+      step('second build carries links.gamebanana, green', r2.verdict === 'green' && r2.manifest.links && r2.manifest.links.gamebanana === 'https://gamebanana.com/mods/424242' && r2.manifest.id === 'tester.synthetic-cockpit',
+        { verdict: r2.verdict, links: r2.manifest.links, version: r2.manifest.version });
+    }
+    await ev('(() => { const s = document.getElementById("bVersion"); s.value = "1.1.0"; s.dispatchEvent(new Event("input")); })()');
+    const sameHint = await ev('document.getElementById("bVerHint").hidden ? "" : document.getElementById("bVerHint").textContent');
+    step('pack project: same version again gives a hint', /already built/.test(sameHint), { hint: sameHint });
     await ev('document.getElementById("bCancel").click()');
 
     // ---- Line of Contact dump
@@ -245,7 +304,7 @@ async function main() {
     await ev('document.getElementById("dClose").click()');
     await ev('document.getElementById("btnBuild").click()');
     await until('document.getElementById("buildDlg").open', 'build dialog loc');
-    await ev('(() => { const set = (id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event("input")); }; document.getElementById("bId").dataset.touched = ""; set("bName", "Synthetic LoC Cockpit"); set("bAuthor", "Tester"); })()');
+    await ev('(() => { const set = (id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event("input")); }; document.getElementById("bId").dataset.touched = ""; set("bName", "Synthetic LoC Cockpit"); set("bAuthor", "Tester"); set("bVersion", "1.0.0"); })()');
     await ev('document.getElementById("bGo").click()');
     await until('!document.getElementById("bResult").hidden', 'build result loc', 60000);
     const locPack = await waitDownload(/^tester\.synthetic-loc-cockpit-1\.0\.0\.sbpack$/);
@@ -305,6 +364,11 @@ async function main() {
     await ev('SBTS.app.state.sel.sb.clear(); SBTS.app.state.sel.sb.add("' + dxt.hash + '"); localStorage.setItem("sbts.pref.sel.sb", JSON.stringify(["' + dxt.hash + '"]))');
     await ev('document.getElementById("btnBuild").click()');
     await until('document.getElementById("buildDlg").open', 'build dialog image');
+    // the loaded pack's project is preselected; a new pack starts with "new pack" (own id, 1.0.0)
+    const preSel = await ev('document.getElementById("bProject").value');
+    await ev('(() => { const s = document.getElementById("bProject"); s.value = ""; s.dispatchEvent(new Event("change")); })()');
+    const fresh = await ev('JSON.stringify({ro: document.getElementById("bId").readOnly, v: document.getElementById("bVersion").value})');
+    step('pack project preselected after loading a pack, "new pack" frees id and version', preSel === 'tester.synthetic-cockpit' && fresh === '{"ro":false,"v":"1.0.0"}', { preSel, fresh: JSON.parse(fresh) });
     await ev('(() => { const set = (id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event("input")); }; document.getElementById("bId").dataset.touched = ""; set("bName", "Synthetic Image Pack"); set("bAuthor", "Tester"); })()');
     await ev('document.getElementById("bGo").click()');
     await until('!document.getElementById("bResult").hidden', 'build result image', 60000);

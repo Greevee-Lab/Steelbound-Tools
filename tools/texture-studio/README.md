@@ -167,6 +167,48 @@ A pack is made for one game: a Line of Contact pack is rejected for Steel
 Battalion and the other way round. Texture packs count as *Experimental* in
 the launcher.
 
+### 7. Share it on GameBanana (optional)
+
+The studio prepares the files; **you upload them yourself** in your browser.
+The studio never uploads, never logs in and has no network access. Steelbound
+does not provide, host or recommend texture packs.
+
+1. After a green build press **Prepare for GameBanana…** (or **More ›
+   Prepare a pack for GameBanana…** for an existing `.sbpack`).
+2. Answer **AI used?** (yes/no – required, it goes into the description and
+   the README), check the credits.
+3. Press **Prepare files…** and pick a folder. The studio writes
+   `<id>-<version>-gamebanana/` with:
+   - `<id>-<version>.zip` – **the file you upload**: exactly one `.sbpack`
+     plus `README.txt` and `LICENSE.txt`,
+   - `description_en.txt` – text to paste (what it replaces, game, version,
+     installation, credits, license, AI usage),
+   - `preview/` – image grids made **only from your own textures** (no
+     before/after with the original game art; add your own in-game
+     screenshots),
+   - `checklist.txt` – the upload steps.
+   Browsers without folder access get one zip with that folder inside: unpack
+   it and upload only the inner `<id>-<version>.zip`.
+4. Open GameBanana in your browser and submit the zip as a texture pack.
+   The submission page of the game can be stored in the dialog; while there
+   is no game page yet, the studio shows a hint instead of a link.
+5. Paste the address of your mod page (`https://gamebanana.com/mods/…`) into
+   **Your GameBanana page**. It is saved for this pack project.
+
+Limits the studio enforces: a license and an author are required, a red pack
+cannot be prepared, and a pack made mostly from scaled original artwork gets
+a warning (“check the rules of GameBanana and declare AI usage”). You are
+responsible for what you upload. Very large packs get a suggestion to share
+smaller packs by category, each with its own id.
+
+**Updates:** the studio remembers each pack project (id, last version, mod
+page). Pick it under **Pack project** in the build dialog: the id stays, the
+next version is proposed (**+ patch** for fixes, **+ minor** for new
+textures), and the mod page goes into the pack as `links.gamebanana`. That
+lets launchers match the pack to its page even after a manual install. Then
+build, prepare again and upload the new zip on the same GameBanana page
+(remove or mark the old file).
+
 ## Crisp HUD and text
 
 Text, gauges and HUD icons look pixelated when they are only scaled up with
@@ -243,7 +285,8 @@ and thin lines carefully – they are often better redrawn or scaled with
 
 Plain HTML, CSS and JavaScript – no build step, no dependencies.
 
-- `js/core/` – PNG, DDS, BC1/BC3, ZIP, pack building and validation, pixel
+- `js/core/` – PNG, DDS, BC1/BC3, ZIP, pack building and validation, the
+  GameBanana upload folder (`share.js`), pixel
   scaling, dump reading, and reading the game image: `xdvdfs.js` (disc image
   file system), `xpr.js` (BIN0/XPR0 texture containers, deswizzle, decoding),
   `sbt1.js` (texture ID) and `extract.js` (scan, categories, atlas tiles).
@@ -260,5 +303,9 @@ Plain HTML, CSS and JavaScript – no build step, no dependencies.
   dump/index.json]` – the same reading code on the command line: summary,
   optional index and a comparison of the IDs with a dump Steelbound wrote.
   The files it writes come from your game: keep them to yourself.
+- `cli/gb-export.js <pack.sbpack> <out-folder> --ai yes|no [--page URL]
+  [--credits TEXT] [--submit URL]` – “Prepare for GameBanana” on the command
+  line (same code as the dialog, no network). `--example <out-folder>` builds
+  a pack from self-made test patterns and exports it.
 
 The pack format follows Steelbound's open `PACK_FORMAT.md` (CC BY 4.0).

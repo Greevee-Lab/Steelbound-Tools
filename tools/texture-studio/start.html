@@ -33,6 +33,8 @@
     <summary>More</summary>
     <div class="menu-body">
       <button id="btnLoadPack">Load a pack into the workspace…</button>
+      <button id="btnShare" title="Prepare the upload files for GameBanana from a .sbpack (offline)">Prepare a pack for GameBanana…</button>
+      <input id="shareInput" type="file" accept=".sbpack" hidden>
       <input id="loadPackInput" type="file" accept=".sbpack" hidden>
       <button id="btnNotesExport">Export notes &amp; tags…</button>
       <button id="btnNotesImport">Import notes &amp; tags…</button>
@@ -166,10 +168,13 @@
   <h2>Build texture pack</h2>
   <form id="buildForm" method="dialog">
     <div class="grid2">
+      <label class="field"><span>Pack project</span><select id="bProject" title="Your earlier packs: the id stays, the version goes up"><option value="">new pack</option></select></label>
+      <span></span>
       <label class="field"><span>Pack name</span><input id="bName" required maxlength="80" placeholder="My HD Cockpit"></label>
       <label class="field"><span>Author</span><input id="bAuthor" required maxlength="60" placeholder="your name or handle"></label>
       <label class="field"><span>Pack id</span><input id="bId" required pattern="[a-z0-9]+(\.[a-z0-9\-]+)+" placeholder="author.pack-name"></label>
-      <label class="field"><span>Version</span><input id="bVersion" required value="1.0.0" placeholder="1.0.0"></label>
+      <div class="field"><span>Version</span><div class="row"><input id="bVersion" required value="1.0.0" placeholder="1.0.0" size="10" aria-label="Version">
+        <button type="button" id="bVerPatch" title="Small fix: 1.0.0 → 1.0.1">+ patch</button><button type="button" id="bVerMinor" title="New textures: 1.0.0 → 1.1.0">+ minor</button></div></div>
       <label class="field"><span>License</span>
         <select id="bLicense">
           <option>CC-BY-4.0</option><option>CC-BY-SA-4.0</option><option>CC-BY-NC-4.0</option><option>CC0-1.0</option>
@@ -188,12 +193,30 @@
         <select id="bPriority"><option value="normal">normal</option><option value="fallback">fallback (other packs win)</option></select></label>
     </div>
     <label class="field"><span>Description</span><textarea id="bDesc" rows="2" maxlength="500"></textarea></label>
+    <label class="field"><span>Your GameBanana page (optional, after the first upload)</span><input id="bGb" maxlength="80" placeholder="https://gamebanana.com/mods/123456"></label>
+    <p id="bVerHint" class="warn" hidden></p>
     <p id="bSummary" class="summary"></p>
     <p id="bDerived" class="warn" hidden></p>
     <p id="bHud" class="warn" hidden></p>
     <div class="actions"><button id="bGo" class="primary" value="default">Build &amp; download</button><button id="bCancel" value="cancel" formnovalidate>Close</button></div>
   </form>
   <div id="bResult" hidden></div>
+</dialog>
+
+<dialog id="shareDlg">
+  <h2>Share on GameBanana</h2>
+  <p class="muted">The studio prepares the files; you upload them yourself in your browser. The studio never uploads, never logs in and has no network access. Steelbound does not provide, host or recommend texture packs.</p>
+  <p id="sPack" class="summary"></p>
+  <div class="grid2">
+    <div class="field"><span>AI used for these textures? (required)</span>
+      <div class="row"><label class="inline"><input type="radio" name="sAi" id="sAiNo" value="no"> no</label><label class="inline"><input type="radio" name="sAi" id="sAiYes" value="yes"> yes</label></div></div>
+    <label class="field"><span>Credits</span><input id="sCredits" maxlength="200" placeholder="you, and anyone who helped"></label>
+    <label class="field"><span>Your GameBanana page (for updates)</span><input id="sGb" maxlength="80" placeholder="https://gamebanana.com/mods/123456"></label>
+    <label class="field"><span>Submission page of the game (optional)</span><input id="sSubmit" maxlength="300" placeholder="https://gamebanana.com/…"></label>
+  </div>
+  <div id="sChecks"></div>
+  <div class="actions"><button id="sGo" class="primary">Prepare files…</button><button id="sClose">Close</button></div>
+  <div id="sResult" hidden></div>
 </dialog>
 
 <dialog id="checkDlg">
@@ -232,6 +255,10 @@ tex_dump_dir=D:/SteelboundTextures</pre>
     <p>Optional: you can upscale with an external AI tool of your choice and import the result as PNG. Nothing like that is bundled here.</p>
     <h3>3. Build and install</h3>
     <p>Tick <b>in pack</b> for the textures you want (or filter, for example <i>Cockpit</i>, and use <b>Select shown</b>), then <b>Build pack…</b>. The pack is checked right away with the launcher's rules. In the launcher open <b>Packs</b>, use <b>+ Add pack…</b> or drop the file onto the window, and pick the texture detail 2× or 4×.</p>
+    <h3>4. Share on GameBanana (optional)</h3>
+    <p>After a green build press <b>Prepare for GameBanana…</b> (or <b>▾ › Prepare a pack for GameBanana…</b> for an existing <code>.sbpack</code>). Answer <i>AI used?</i>, check the credits and pick a folder. The studio writes <code>&lt;id&gt;-&lt;version&gt;.zip</code> (your pack with README and LICENSE – the file you upload), <code>description_en.txt</code> to paste, preview images made only from your own textures, and <code>checklist.txt</code>. Then upload the zip yourself on GameBanana. Steelbound does not provide or host texture packs.</p>
+    <p>After the first upload copy the address of your mod page (<code>https://gamebanana.com/mods/…</code>) into the studio. Later versions carry it in the pack, so launchers can match manual installs and offer updates. For an update keep the pack id, press <b>+ patch</b> or <b>+ minor</b>, build, prepare again and upload the new zip on the same page.</p>
+    <p>Packs made mostly from scaled original artwork get a warning: check GameBanana's rules and declare AI usage there. You are responsible for what you upload.</p>
     <h3>Privacy</h3>
     <p>The studio runs entirely in your browser and has no network access. Your images and notes are stored in this browser only (IndexedDB / local storage).</p>
   </div>
@@ -247,6 +274,7 @@ tex_dump_dir=D:/SteelboundTextures</pre>
 <script src="js/core/dds.js"></script>
 <script src="js/core/zip.js"></script>
 <script src="js/core/sbpack.js"></script>
+<script src="js/core/share.js"></script>
 <script src="js/core/scale.js"></script>
 <script src="js/core/dump.js"></script>
 <script src="js/core/sbt1.js"></script>

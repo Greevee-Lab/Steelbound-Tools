@@ -125,3 +125,6 @@ table.ov td, table.ov th { border-bottom: 1px solid var(--line); padding: 4px 6p
 #toast { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); background: #2c3138; border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 60; max-width: 80vw; }
 #toast.show { opacity: 1; }
 #toast.bad { border-color: var(--bad); }
+#shareDlg { width: min(760px, 94vw); }
+#sChecks .findings { font-family: inherit; }
+pre.checklist { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: 0.85em; background: var(--panel2); padding: 8px 10px; border-radius: var(--radius); }
