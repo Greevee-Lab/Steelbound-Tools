@@ -2,7 +2,7 @@
 // app.js - Texture Studio user interface. Runs fully offline in the browser.
 (function () {
   'use strict';
-  const { png: PNG, bc: BC, dds: DDS, sbpack: P, scale: SC, dump: DU, store: ST, extract: EX } = globalThis.SBTS;
+  const { png: PNG, bc: BC, dds: DDS, sbpack: P, scale: SC, dump: DU, store: ST, extract: EX, share: SH } = globalThis.SBTS;
   const $ = (id) => document.getElementById(id);
   const GAME_NAME = { sb: 'Steel Battalion', loc: 'Line of Contact' };
   const SLOTS = ['x2', 'x4'];
@@ -746,6 +746,51 @@
     $('bHud').textContent = hudText(hud);
     $('bGo').disabled = !items.length;
   }
+  // Pack projects: the id stays, the version goes up with every build (the
+  // launcher matches updates by id). Kept in this browser only.
+  function projects() { return ST.Prefs.get('projects', {}); }
+  function fillProjects(id, keepVersion) {
+    const sel = $('bProject');
+    const pr = projects();
+    while (sel.options.length > 1) sel.remove(1);
+    Object.values(pr).filter((p) => p && p.id && (!p.game || p.game === S.game))
+      .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)))
+      .forEach((p) => sel.append(el('option', { value: p.id, text: (p.name || p.id) + ' – ' + p.id + ' ' + (p.lastVersion || '') })));
+    sel.value = id && pr[id] && (!pr[id].game || pr[id].game === S.game) ? id : '';
+    pickProject(keepVersion);
+  }
+  function pickProject(keepVersion) {
+    const p = projects()[$('bProject').value];
+    const wasProject = $('bId').readOnly;
+    $('bId').readOnly = !!p;
+    if (p) {
+      if (p.name) $('bName').value = p.name;
+      $('bId').value = p.id;
+      $('bId').dataset.touched = '1';
+      if (!keepVersion) $('bVersion').value = SH.proposeVersion(p, 'patch');
+      $('bGb').value = p.gb || '';
+    } else if (wasProject) {
+      $('bId').dataset.touched = '';
+      $('bVersion').value = '1.0.0';
+    }
+    updateVerHint();
+  }
+  function bumpVersion(kind) {
+    const p = projects()[$('bId').value.trim()];
+    const cur = $('bVersion').value.trim();
+    const base = p && p.lastVersion && (!SH.parseVer(cur) || SH.cmpVersion(p.lastVersion, cur) > 0) ? p.lastVersion : cur;
+    $('bVersion').value = SH.nextVersion(base, kind);
+    updateVerHint();
+  }
+  function updateVerHint() {
+    const msgs = [];
+    const v = SH.versionCheck(projects()[$('bId').value.trim()], $('bVersion').value.trim());
+    if (v) msgs.push(v);
+    const g = SH.normGbUrl($('bGb').value);
+    if (g.error) msgs.push(g.error);
+    $('bVerHint').hidden = !msgs.length;
+    $('bVerHint').textContent = msgs.join(' ');
+  }
   function openBuild() {
     if (!G()) return;
     const f = ST.Prefs.get('form', {});
@@ -758,7 +803,9 @@
     $('bLicenseCustom').disabled = $('bLicense').value !== 'custom';
     $('bDesc').value = f.description || '';
     $('bPriority').value = f.priority || 'normal';
+    $('bGb').value = f.gb || '';
     $('bGame').value = GAME_NAME[S.game];
+    fillProjects(f.id);
     $('bResult').hidden = true;
     $('bResult').textContent = '';
     updateBuildSummary();
@@ -786,7 +833,12 @@
     const meta = formMeta();
     const errs = P.checkMeta(meta);
     if (errs.length) { toast(errs.join('; '), true); return; }
-    ST.Prefs.set('form', { name: meta.name, author: meta.author, id: meta.id, version: meta.version, license: meta.license, description: meta.description, priority: $('bPriority').value });
+    const gbr = SH.normGbUrl($('bGb').value);
+    if (gbr.error) { toast(gbr.error, true); return; }
+    meta.links = SH.linksFor(gbr.url);
+    const vmsg = SH.versionCheck(projects()[meta.id], meta.version);
+    if (vmsg && !confirm(vmsg + ' Build anyway?')) return;
+    ST.Prefs.set('form', { name: meta.name, author: meta.author, id: meta.id, version: meta.version, license: meta.license, description: meta.description, priority: $('bPriority').value, gb: gbr.url });
     const mode = $('bCompress').value, prio = $('bPriority').value, g = S.game;
     const hud = hudCount(scopeItems(), mode);
     const items = scopeItems().map((e) => {
@@ -809,15 +861,127 @@
       busy(false);
       const name = meta.id + '-' + meta.version + '.sbpack';
       download(r.blob, name);
+      ST.Prefs.set('projects', SH.recordBuild(projects(), meta, gbr.url, new Date().toISOString().slice(0, 10)));
+      fillProjects(meta.id, true);
       const tips = el('div', {}, [
         el('p', { text: 'Saved as ' + name + ' (' + (r.blob.size / 1048576).toFixed(1) + ' MB, ' + r.manifest.entries.length + ' textures).' }),
         ...(hud ? [el('p', { class: 'warn hudhint', text: 'Hint: ' + hudText(hud) })] : []),
         el('p', { class: 'muted', text: 'Install: Steelbound launcher › Packs › "+ Add pack…" (or drop the file onto the launcher), then choose texture detail 2× or 4×. Texture packs are Experimental in the launcher.' }),
-        el('button', { text: 'Download again', onclick: () => download(r.blob, name) }),
+        el('p', { class: 'row' }, [
+          el('button', { text: 'Download again', onclick: () => download(r.blob, name) }),
+          res.verdict === 'red' ? null : el('button', { id: 'bShare', class: 'primary', text: 'Prepare for GameBanana…', onclick: () => openShare(r.blob, name) }),
+        ]),
       ]);
       $('bResult').hidden = false;
       showFindings($('bResult'), res, tips);
     } catch (er) { busy(false); toast('Build failed: ' + errText(er), true); }
+  }
+
+  // ---------------------------------------------------------------- share on GameBanana
+  // Prepares files only. The studio has no network access (CSP connect-src
+  // 'none'); links open in the browser when the player clicks them.
+  function shareInput() {
+    const ai = document.querySelector('input[name=sAi]:checked');
+    return { ai: ai ? ai.value : '', gb: $('sGb').value, credits: $('sCredits').value.trim(), submitUrl: SH.normSubmitUrl($('sSubmit').value).url || '' };
+  }
+  function extLink(href, text) { return el('a', { href, target: '_blank', rel: 'noopener noreferrer', text }); }
+  async function openShare(blob, fileName) {
+    busy('Checking pack…');
+    let res;
+    try { res = await P.validatePack(blob, {}); } catch (er) { busy(false); toast(errText(er), true); return; }
+    busy(false);
+    const m = res.manifest;
+    if (!m) { toast('Not a valid pack: ' + res.findings.map(P.findingText).join('; '), true); return; }
+    const game = m.game && m.game.family === 'line-of-contact' ? 'loc' : 'sb';
+    S.share = { blob, name: fileName, res, m, game };
+    const pr = projects()[m.id] || {};
+    $('sGb').value = pr.gb || (m.links && typeof m.links.gamebanana === 'string' ? m.links.gamebanana : '');
+    $('sCredits').value = ST.Prefs.get('credits', {})[m.id] || m.author || '';
+    $('sSubmit').value = ST.Prefs.get('gbSubmit.' + game, SH.GB_SUBMIT_DEFAULT[game]) || '';
+    for (const r of document.querySelectorAll('input[name=sAi]')) r.checked = false; // asked every time
+    $('sPack').textContent = fileName + ' · ' + m.name + ' ' + m.version + ' · ' + GAME_NAME[game] + ' · ' + res.entries.length + ' textures · ' +
+      (blob.size / 1048576).toFixed(1) + ' MB · check ' + res.verdict.toUpperCase();
+    $('sResult').hidden = true;
+    $('sResult').textContent = '';
+    renderShareChecks();
+    if ($('buildDlg').open) $('buildDlg').close();
+    $('shareDlg').showModal();
+  }
+  function renderShareChecks() {
+    const sh = S.share;
+    if (!sh) return;
+    const inp = shareInput();
+    const stats = SH.packStats(sh.m, sh.res.entries, sh.blob.size);
+    const chk = SH.shareCheck(sh.m, sh.res.verdict, stats, inp);
+    const gb = SH.normGbUrl($('sGb').value), sbe = SH.normSubmitUrl($('sSubmit').value).error;
+    if (sbe) chk.errors.push(sbe);
+    const box = $('sChecks');
+    box.textContent = '';
+    const f = el('div', { class: 'findings' });
+    for (const e of chk.errors) f.append(el('div', { class: 'red', text: e }));
+    for (const w of chk.warnings) f.append(el('div', { class: 'yellow', text: w }));
+    if (chk.errors.length || chk.warnings.length) box.append(f);
+    const split = SH.splitSuggestion(sh.m, stats);
+    if (split) {
+      box.append(el('p', { class: 'muted', text: 'Large pack (' + (stats.size / 1048576).toFixed(0) + ' MB). Consider sharing smaller packs by category, each with its own id: ' +
+        split.map((p) => p.id + ' (' + p.label + ', ' + p.count + ')').join(', ') + '.' }));
+    }
+    const sub = inp.submitUrl;
+    box.append(el('p', { id: 'sSubmitInfo' }, sub ? [document.createTextNode('Submission page: '), extLink(sub, 'Open GameBanana in the browser')]
+      : [document.createTextNode(GAME_NAME[sh.game] + ' has no GameBanana game page yet. When the community has made one, paste its submission address above.')]));
+    if (gb.url) box.append(el('p', {}, [document.createTextNode('Your page: '), extLink(gb.url, gb.url)]));
+    $('sGo').disabled = chk.errors.length > 0;
+  }
+  async function writeFolder(root, folder, files) {
+    const dir = await root.getDirectoryHandle(folder, { create: true });
+    for (const f of files) {
+      const parts = f.path.split('/');
+      let d = dir;
+      for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p, { create: true });
+      const fh = await d.getFileHandle(parts[parts.length - 1], { create: true });
+      const w = await fh.createWritable();
+      await w.write(f.data);
+      await w.close();
+    }
+  }
+  async function doShare() {
+    const sh = S.share;
+    if (!sh) return;
+    const inp = Object.assign(shareInput(), { year: new Date().getFullYear() });
+    let r;
+    try {
+      busy('Preparing GameBanana files…');
+      r = await SH.prepareGameBanana(sh.blob, inp, { yieldFn: tick });
+    } catch (er) { busy(false); toast('Could not prepare: ' + errText(er), true); return; }
+    busy(false);
+    if (!r.ok) { toast(r.errors.join(' '), true); renderShareChecks(); return; }
+    let where = '';
+    if (window.showDirectoryPicker) {
+      try {
+        const root = await window.showDirectoryPicker({ id: 'sbts-share', mode: 'readwrite' });
+        busy('Writing files…');
+        await writeFolder(root, r.folder, r.files);
+        where = 'Saved in ' + root.name + '/' + r.folder + '.';
+      } catch (er) {
+        if (er && er.name === 'AbortError') { busy(false); return; }
+        where = '';
+      } finally { busy(false); }
+    }
+    if (!where) {
+      const name = r.folder + '.zip';
+      download(await SH.bundleZip(r.folder, r.files), name);
+      where = 'Downloaded ' + name + '. Unpack it and upload only the inner ' + r.files[0].path + '.';
+    }
+    const checklist = new TextDecoder().decode(r.files.find((x) => x.path === 'checklist.txt').data);
+    const out = $('sResult');
+    out.textContent = '';
+    out.append(el('h3', { text: 'Ready to upload' }),
+      el('p', { text: where }),
+      el('p', { class: 'muted', text: 'Files: ' + r.files.map((x) => x.path).join(', ') + (r.previews ? '' : ' (no preview images: add your own in-game screenshots)') }),
+      el('pre', { class: 'checklist', text: checklist }),
+      el('p', { class: 'muted', text: 'After the upload paste the address of your mod page above (Your GameBanana page). It is saved for this pack project and goes into the next build.' }));
+    out.hidden = false;
+    toast('GameBanana files prepared.');
   }
 
   // ---------------------------------------------------------------- check packs / load pack
@@ -989,10 +1153,35 @@
     $('bCancel').addEventListener('click', (ev) => { ev.preventDefault(); $('buildDlg').close(); });
     $('bScope').addEventListener('change', updateBuildSummary);
     $('bLicense').addEventListener('change', () => { $('bLicenseCustom').disabled = $('bLicense').value !== 'custom'; });
-    const autoId = () => { if (!$('bId').dataset.touched) $('bId').value = P.makeId($('bAuthor').value, $('bName').value); };
+    const autoId = () => { if (!$('bId').dataset.touched && !$('bId').readOnly) $('bId').value = P.makeId($('bAuthor').value, $('bName').value); };
     $('bName').addEventListener('input', autoId);
     $('bAuthor').addEventListener('input', autoId);
-    $('bId').addEventListener('input', () => { $('bId').dataset.touched = '1'; });
+    $('bId').addEventListener('input', () => { $('bId').dataset.touched = '1'; updateVerHint(); });
+    $('bProject').addEventListener('change', () => pickProject());
+    $('bVerPatch').addEventListener('click', () => bumpVersion('patch'));
+    $('bVerMinor').addEventListener('click', () => bumpVersion('minor'));
+    $('bVersion').addEventListener('input', updateVerHint);
+    $('bGb').addEventListener('input', updateVerHint);
+    // share on GameBanana (files only, no network)
+    $('btnShare').addEventListener('click', () => $('shareInput').click());
+    $('shareInput').addEventListener('change', (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) openShare(f, f.name); });
+    $('sGo').addEventListener('click', doShare);
+    $('sClose').addEventListener('click', () => $('shareDlg').close());
+    for (const r of document.querySelectorAll('input[name=sAi]')) r.addEventListener('change', renderShareChecks);
+    $('sCredits').addEventListener('input', () => {
+      const c = ST.Prefs.get('credits', {});
+      if (S.share && S.share.m) { c[S.share.m.id] = $('sCredits').value; ST.Prefs.set('credits', c); }
+    });
+    $('sGb').addEventListener('input', () => {
+      const r = SH.normGbUrl($('sGb').value);
+      if (!r.error && S.share && S.share.m) ST.Prefs.set('projects', SH.setProjectGb(projects(), S.share.m.id, r.url));
+      renderShareChecks();
+    });
+    $('sSubmit').addEventListener('input', () => {
+      const r = SH.normSubmitUrl($('sSubmit').value);
+      if (!r.error && S.share) ST.Prefs.set('gbSubmit.' + S.share.game, r.url);
+      renderShareChecks();
+    });
     $('bCompress').value = ST.Prefs.get('compress', 'bc');
     $('bCompress').addEventListener('change', () => { ST.Prefs.set('compress', $('bCompress').value); updateBuildSummary(); });
     // check / load

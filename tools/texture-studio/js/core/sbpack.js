@@ -16,6 +16,9 @@
   const SHA_RE = /^[0-9a-f]{64}$/;
   const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-zA-Z.-]+)?$/;
   const ID_RE = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
+  // PACK_FORMAT section 3 "links" (optional, V15 yellow when wrong).
+  const GB_MOD_RE = /^https:\/\/gamebanana\.com\/mods\/[1-9][0-9]{0,9}$/;
+  const LINK_RE = /^https?:\/\/[^\s"<>]{1,500}$/;
   const CATEGORIES = ['font_hud', 'cockpit', 'ground', 'buildings', 'vehicles', 'effects', 'effect', 'menu', 'world', 'unknown'];
   const KINDS = ['ai', 'text', 'manual', 'mixed'];
   const VFMT = ['BC1', 'BC2', 'BC3', 'BC7', 'RGBA8'];
@@ -70,10 +73,34 @@
     };
     if (meta.description) m.description = meta.description;
     m.game = { family: g.family, title_id: g.title_id };
+    const links = cleanLinks(meta.links);
+    if (links) m.links = links;
     m.hash_algo = 'sbt1-fnv64';
     m.created_with = TOOL_NAME + ' ' + TOOL_VERSION;
     m.entries = entries;
     return m;
+  }
+
+  // {gamebanana, source} without empty values, or null.
+  function cleanLinks(l) {
+    if (!l || typeof l !== 'object') return null;
+    const o = {};
+    if (l.gamebanana) o.gamebanana = String(l.gamebanana);
+    if (l.source) o.source = String(l.source);
+    return Object.keys(o).length ? o : null;
+  }
+  // V15 findings for a manifest "links" value (undefined = no field).
+  function linkFindings(links) {
+    const out = [];
+    if (links === undefined) return out;
+    if (!links || typeof links !== 'object' || Array.isArray(links)) return [F('yellow', 'V15', 'bad_link', 'links')];
+    if ('gamebanana' in links && !(typeof links.gamebanana === 'string' && GB_MOD_RE.test(links.gamebanana))) {
+      out.push(F('yellow', 'V15', 'bad_link', 'gamebanana'));
+    }
+    if ('source' in links && !(typeof links.source === 'string' && LINK_RE.test(links.source))) {
+      out.push(F('yellow', 'V15', 'bad_link', 'source'));
+    }
+    return out;
   }
 
   // Pre-flight check of the user's input (before any encoding work).
@@ -85,6 +112,9 @@
     if (!ID_RE.test(meta.id || '')) errs.push('id must look like "author.pack-name" (a-z, 0-9, dots, dashes)');
     if (!SEMVER_RE.test(meta.version || '')) errs.push('version must look like 1.0.0');
     if (!GAMES[meta.game]) errs.push('choose a game');
+    const l = cleanLinks(meta.links);
+    if (l && l.gamebanana && !GB_MOD_RE.test(l.gamebanana)) errs.push('GameBanana page must look like https://gamebanana.com/mods/123456');
+    if (l && l.source && !LINK_RE.test(l.source)) errs.push('source link must start with https://');
     return errs;
   }
 
@@ -208,6 +238,7 @@
     if ('version' in m && !(typeof m.version === 'string' && SEMVER_RE.test(m.version))) out.push(F('red', 'V1', 'bad_version', rep(m.version)));
     if (m.type !== 'texture' && m.type !== 'effect') out.push(F('red', 'V1', 'bad_type', rep(m.type)));
     if (m.hash_algo !== 'sbt1-fnv64') out.push(F('red', 'V1', 'bad_hash_algo', rep(m.hash_algo)));
+    for (const f of linkFindings(m.links)) out.push(f);
     const gd = (m.game && typeof m.game === 'object' && !Array.isArray(m.game)) ? m.game : {};
     const fam = gd.family in FAMILY_TO_GAME;
     if ('family' in gd && !fam) out.push(F('red', 'V1', 'bad_game', 'family'));
@@ -316,7 +347,7 @@
     return { perPack: res, shared: res.reduce((s, r) => s + r.covered, 0) };
   }
 
-  const api = { HASH_RE, SHA_RE, SEMVER_RE, ID_RE, CATEGORIES, KINDS, VFMT, GAMES, TOOL_NAME, TOOL_VERSION,
+  const api = { HASH_RE, SHA_RE, SEMVER_RE, ID_RE, GB_MOD_RE, LINK_RE, cleanLinks, linkFindings, CATEGORIES, KINDS, VFMT, GAMES, TOOL_NAME, TOOL_VERSION,
     slug, makeId, checkPath, suffixOk, makeManifest, checkMeta, readmeText, buildPack,
     validatePack, verdict, findingText, overlap };
   if (NODE) module.exports = api;
