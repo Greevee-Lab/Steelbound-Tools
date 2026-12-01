@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: GPL-3.0-or-later. Self-made icon: contour lines with two bases and a heading mark. -->
+  <rect x="2" y="2" width="60" height="60" rx="10" fill="#1d2126" stroke="#c8a24a" stroke-width="3"/>
+  <g fill="none" stroke="#5b6470" stroke-width="2.5">
+    <path d="M8 44 C18 36 26 46 36 38 S52 30 56 34"/>
+    <path d="M8 30 C16 24 24 32 34 24 S50 16 56 20"/>
+  </g>
+  <circle cx="20" cy="22" r="6" fill="#4f8fd6"/>
+  <circle cx="44" cy="44" r="6" fill="#d65b52"/>
+  <path d="M44 44 L52 36" stroke="#e0bd63" stroke-width="3" stroke-linecap="round"/>
+</svg>
