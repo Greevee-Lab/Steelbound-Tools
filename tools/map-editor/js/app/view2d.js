@@ -3,8 +3,9 @@
 // the ground height as shaded relief (or a plain grid without either), the
 // bases with their buildings, the other map objects (scenery, obstacles), the
 // Battle Royal start points and the Capture the Container home bases. Buildings
-// and objects show their real footprint from your copy's collision shapes;
-// without one they are drawn dashed ("size unknown").
+// and objects show their real footprint from your copy's collision shapes, or
+// from their 3D models where they have none; without either they are drawn
+// dashed ("size unknown").
 // North (+z) is up, x grows to the right; a heading of 0 points up and turns
 // clockwise, like a compass.
 (function () {

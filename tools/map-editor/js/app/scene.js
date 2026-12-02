@@ -9,9 +9,10 @@
   const LD = typeof module === 'object' && module.exports ? require('../core/locdata.js') : globalThis.SBME.locdata;
   const { SET } = MV;
 
-  // Real sizes come from the collision shapes of your own copy (locdata: ATARI.bin, one shape per object, boxes in
-  // the object's frame). Where an object has no collision shape (or the file is missing) the editor falls back to
-  // these simplified shapes, drawn as "size unknown". Sizes in metres [width, height, depth].
+  // Real sizes come from your own copy (locdata, boxes in the object's frame): the collision shape (ATARI.bin), or
+  // for an object without a readable one the outline of its own 3D model (MODEL.bin). Where neither can be read
+  // (or the files are missing) the editor falls back to these simplified shapes, drawn as "size unknown". Sizes in
+  // metres [width, height, depth].
   const SHAPES = {
     base: { r: 22, h: 18 },
     part: { 0x3ac: [14, 10, 14], 0x3ae: [24, 12, 18], 0x3b0: [10, 28, 10], 0x3b2: [30, 6, 10] },
@@ -98,6 +99,7 @@
         const item = {
           id: o.index, index: o.index, type: o.type, x: o.x, z: o.z, yaw: o.yaw, moved: !!o.moved, changed: o.single || 0,
           ox: o.src.x, oz: o.src.z, oyaw: o.src.yaw, size, boxes, exact: !!shape, reach: reach(boxes),
+          sizeFrom: shape ? shape.source : null, approx: !!(shape && shape.approx),
         };
         if (o.kind === 'part') parts.push(item);
         else { item.movable = o.flags === 0 && MV.isMovableObjectType(o.type); item.fixed = item.movable ? '' : fixedReason(o.index, o.flags); others.push(item); }
@@ -113,6 +115,7 @@
         ox: orig.x, oz: orig.z, oyaw: orig.yaw,
         changed: e ? e.set : 0,
         boxes: orig.shape ? shapeBoxes(orig.shape) : [], exact: !!orig.shape, reach: orig.shape ? reach(shapeBoxes(orig.shape)) : 0,
+        sizeFrom: orig.shape ? orig.shape.source : null, approx: !!(orig.shape && orig.shape.approx),
       });
     }
     const starts = [];

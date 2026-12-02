@@ -261,9 +261,14 @@
   const buildingName = (index, type) => 'Building #' + index + ' (' + type + ')';
   const objectName = (index, type) => 'Object #' + index + ' (' + type + ')';
   const SINGLE_NOTE = 'A building you moved or turned on its own keeps its own place and heading when its base moves.';
+  const SIZE_FROM = {
+    collision: 'from its collision shape in your copy',
+    model: 'from its 3D model in your copy – it has no collision shape the editor can read',
+  };
   const sizeText = (item) => (item.exact
-    ? 'Real size ' + item.size.map((m) => (Math.round(m * 10) / 10).toFixed(1)).join(' × ') + ' m (width × height × depth, from your copy).'
-    : 'Size unknown (no collision shape in your copy) – drawn as a dashed stand-in.');
+    ? 'Real size ' + item.size.map((m) => (Math.round(m * 10) / 10).toFixed(1)).join(' × ') + ' m (width × height × depth, ' + SIZE_FROM[item.sizeFrom] + ').'
+      + (item.approx ? ' Turned parts are drawn as boxes that hold them in any turn, so it may look a little larger.' : '')
+    : 'Size unknown (no collision shape or model in your copy) – drawn as a dashed stand-in.');
   // the overlaps of the selected item, as a line of text (empty without)
   function overlapText(d, sel) {
     const list = SC.overlapsOf(d, sel);
@@ -400,7 +405,7 @@
     }
     $('nObjects').textContent = '(' + (v.objects || []).length + ' of ' + MV.MAX_OBJECTS + ' changes)';
     $('objectHint').hidden = (v.objects || []).length > 0;
-    $('sizeHint').textContent = d.realSizes ? 'Buildings and objects show their real size from your copy.' : 'No collision shapes found in your copy: buildings are drawn with stand-in sizes.';
+    $('sizeHint').textContent = d.realSizes ? 'Buildings and objects show their real size from your copy.' : 'No collision shapes or models found in your copy: buildings are drawn with stand-in sizes.';
   }
   for (const id of ['baseList', 'startList', 'buildingList', 'objectList']) {
     $(id).addEventListener('click', (e) => {

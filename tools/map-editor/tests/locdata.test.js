@@ -253,13 +253,78 @@ test('collision shapes: read from ATARI.bin by the index each object names; buil
   assert.equal(byType(0x3ac).shape.boxes.length, 2, 'leaves only (the grouping parent is not a box of its own)');
   assert.deepEqual(byType(0x3ac).shape.boxes.find((b) => b.cx === 0), { cx: 0, cy: 150, cz: -400, hx: 500, hy: 150, hz: 20 });
   assert.deepEqual(byType(0x3ac).shape.min, [-500, 0, -420], 'size from the leaves, not from the larger parent');
-  assert.equal(byType(0x3b2).shape, null, 'no collision shape -> null');
+  assert.equal(byType(0x3ae).shape.source, 'collision');
   assert.deepEqual(m0.bases[0].shape.boxes, [{ cx: -1500, cy: 1000, cz: -1500, hx: 1000, hy: 1000, hz: 1000 }]);
-  assert.deepEqual(m0.others.map((o) => [o.index, o.type, o.flags, !!o.shape]), [[28, 0x3ce, 0, false], [29, 0x348, 0, true], [30, 0x348, 1, true], [31, 0x350, 0, false], [32, 0x4d4, 9, false]]);
+  const src = (o) => (o.shape ? o.shape.source : null);
+  assert.deepEqual(m0.others.map((o) => [o.index, o.type, o.flags, src(o)]),
+    [[28, 0x3ce, 0, 'model'], [29, 0x348, 0, 'collision'], [30, 0x348, 1, 'collision'], [31, 0x350, 0, 'model'], [32, 0x4d4, 9, null]],
+    'without a readable collision shape the model gives the size (31: shape of three parts); 32 has neither');
+  const coll = await openSynthetic({ noModels: true });
+  const c0 = await LD.loadMap(coll, 0);
+  assert.equal(c0.shapes, true);
+  assert.equal(c0.parts.find((p) => p.type === 0x3b2).shape, null, 'no collision shape and no MODEL.bin -> null');
+  assert.deepEqual(c0.others.map(src), [null, 'collision', 'collision', null, null]);
   const none = await openSynthetic({ noShapes: true });
   const n0 = await LD.loadMap(none, 0);
   assert.equal(n0.shapes, false);
-  assert.ok(n0.objects.every((o) => o.shape === null), 'without ATARI.bin every object has no shape');
+  assert.ok(n0.objects.every((o) => o.shape === null), 'without ATARI.bin and MODEL.bin every object has no shape');
+});
+
+test('models: objects without a collision shape get the outline of their own model (pieces, parts, turned parts)', async () => {
+  const g = await openSynthetic();
+  const m0 = await LD.loadMap(g, 0);
+  const huts = m0.parts.find((p) => p.type === 0x3b2).shape;
+  assert.equal(huts.source, 'model');
+  assert.equal(huts.approx, false);
+  assert.deepEqual(huts.boxes, [{ cx: -1000, cy: 150, cz: 0, hx: 300, hy: 150, hz: 200 }, { cx: 900, cy: 300, cz: 100, hx: 200, hy: 300, hz: 300 }],
+    'two separate pieces in one strip (joined by repeated vertices) -> two boxes, not one block');
+  assert.deepEqual([huts.min, huts.max], [[-1300, 0, -200], [1100, 600, 400]]);
+  const shed = m0.others.find((o) => o.index === 31).shape;
+  assert.deepEqual([shed.min, shed.max], [[-600, 0, -400], [600, 500, 400]], '16-byte vertices');
+  const mast = m0.others.find((o) => o.index === 28).shape;
+  assert.equal(mast.approx, true, 'a turned part is only bounded');
+  assert.equal(mast.boxes.length, 2);
+  assert.deepEqual(mast.boxes[0], { cx: 0, cy: 500, cz: 0, hx: 50, hy: 500, hz: 50 }, 'the unturned mast is exact');
+  const arm = mast.boxes[1], reachCm = Math.hypot(600, 20, 20);
+  assert.ok(Math.abs(arm.cx) < 1e-9 && Math.abs(arm.cy - 900) < 1e-9 && Math.abs(arm.cz) < 1e-9, 'cube around the arm\'s origin (900 cm up the mast)');
+  for (const h of [arm.hx, arm.hy, arm.hz]) assert.ok(Math.abs(h - reachCm) < 1e-9, 'holds the arm in any turn');
+});
+
+test('models: damaged or unusual entries are refused (no shape, no crash)', () => {
+  const good = SG.modelEntry(SG.MODELS[0x3b2]);
+  assert.ok(LD.parseModel(new Uint8Array(good)));
+  assert.equal(LD.parseModel(null), null);
+  assert.equal(LD.parseModel(new Uint8Array([0x50, 0, 0, 0])), null, 'unused entry');
+  const H = 0x50, part = H + good[H + 8 + 8] + (good[H + 9] << 8);
+  const mut = (f, e = Buffer.from(good)) => { f(e); return LD.parseModel(new Uint8Array(e)); };
+  assert.equal(mut((e) => e.writeUInt32LE(0x7fffff, 0)), null, 'part list outside');
+  assert.equal(mut((e) => { e[H] = 1; }), null, 'no part with vertices');
+  assert.equal(mut((e) => { e[H] = LD.MODEL_MAX_PARTS + 1; }), null, 'too many parts');
+  assert.equal(mut((e) => { e[H + e.readUInt16LE(H + 2) + 1] = 1; }), null, 'a part hangs on itself');
+  assert.equal(mut((e) => e.writeUInt32LE(5, part + 0x20)), null, 'not a triangle strip');
+  assert.equal(mut((e) => e.writeUInt32LE(e.readUInt32LE(part + 0x1c) - 4, part + 0x1c)), null, 'unknown vertex size');
+  assert.equal(mut((e) => e.writeUInt32LE(0x7fffff, part + 0x1c)), null, 'vertices outside');
+  assert.equal(mut((e) => e.writeUInt16LE(e.readUInt16LE(part + 0x26) + 1, part + 0x26)), null, 'triangle count does not fit the index list');
+  assert.equal(mut((e) => e.writeFloatLE(NaN, part)), null, 'origin not a number');
+  assert.equal(mut((e) => e.writeFloatLE(3e6, part + 4)), null, 'origin 30 km away');
+  const lists = good.readUInt32LE(0x18), firstIndex = lists + good.readUInt32LE(lists);
+  assert.equal(mut((e) => e.writeUInt16LE(999, firstIndex + 4)), null, 'index beyond the vertices');
+  // all vertices in one point: no surface
+  const flat = SG.modelEntry([{ parent: 0, t: [0, 0, 0], r: [0, 0, 0], stride: 20, boxes: [[5, 5, 5, 0, 0, 0]] }]);
+  assert.equal(LD.parseModel(new Uint8Array(flat)), null, 'a model without area is no shape');
+});
+
+test('models: many pieces are merged into a few boxes, the closest first; boxes inside others are dropped', () => {
+  const box = (x, z, h = 50) => ({ min: [x - h, 0, z - h], max: [x + h, 100, z + h] });
+  const pieces = [];
+  for (let k = 0; k < 10; k++) pieces.push(box(k * 120, 0));          // a row of crates
+  for (let k = 0; k < 10; k++) pieces.push(box(5000 + k * 120, 3000)); // another row far away
+  pieces.push(box(0, 0, 10));                                          // inside the first crate
+  const m = LD.mergePieces(pieces, 2);
+  assert.deepEqual(m, [{ min: [-50, 0, -50], max: [1130, 100, 50] }, { min: [4950, 0, 2950], max: [6130, 100, 3050] }]);
+  assert.equal(LD.mergePieces(pieces, 32).length, 20, 'few enough: only the inner box goes');
+  const many = SG.modelEntry([{ parent: 0, t: [0, 0, 0], r: [0, 0, 0], stride: 20, boxes: Array.from({ length: 40 }, (_, k) => [k * 700 - 14000, 100, 0, 100, 100, 100]) }]);
+  assert.equal(LD.parseModel(new Uint8Array(many)).boxes.length, LD.MODEL_MAX_BOXES);
 });
 
 test('collision shapes: damaged or unusual entries are refused (no shape, no crash)', () => {

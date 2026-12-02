@@ -3,7 +3,8 @@
 // tests: a program file with made-up map tables at the places the editor reads,
 // made-up start point files, made-up ground (smooth hills from sine waves),
 // made-up map images (four coloured quarters) and made-up collision shapes
-// (simple boxes in an archive laid out like the game's),
+// (simple boxes in an archive laid out like the game's), made-up 3D models
+// (a few boxes as triangle strips, same archive layout),
 // packed into a small Xbox disc image (XDVDFS). No game data: every number is
 // invented here; only the layout rules the editor looks for are the same.
 //
@@ -80,6 +81,73 @@ function atariBin() {
     head.writeInt32LE(radius, 0); head.writeUInt32LE(parts, 4); head.writeUInt32LE(8, 0x10);
     return Buffer.concat([head].concat(nodes));
   });
+  return bin0(entries);
+}
+
+// Made-up 3D models (cm, object frame), stored at the number of the object type that uses them. A model is a list
+// of parts after the object itself: {parent, t: [x, y, z], r: [x, y, z], stride, boxes: [[cx, cy, cz, hx, hy, hz]]};
+// each box becomes the band of its four walls (a triangle strip), boxes of one part are joined by repeated
+// vertices like the game joins strips.
+const MODELS = {
+  0x3b2: [{ parent: 0, t: [0, 0, 0], r: [0, 0, 0], stride: 20, boxes: [[-1000, 150, 0, 300, 150, 200], [900, 300, 100, 200, 300, 300]] }], // two huts
+  0x350: [{ parent: 0, t: [0, 0, 0], r: [0, 0, 0], stride: 16, boxes: [[0, 250, 0, 600, 250, 400]] }],                                     // shed 12 x 5 x 8 m
+  0x3ce: [                                                                                                                              // mast with a turned arm
+    { parent: 0, t: [0, 0, 0], r: [0, 0, 0], stride: 20, boxes: [[0, 500, 0, 50, 500, 50]] },
+    { parent: 1, t: [0, 900, 0], r: [0, 0.5, 0], stride: 20, boxes: [[300, 0, 0, 300, 20, 20]] },
+  ],
+};
+const MODEL_COUNT = 0x4e0; // entries up to the largest type the maps use; types without a model get an empty entry
+
+function modelEntry(parts) {
+  const n = parts.length + 1, H = 0x50;
+  const descs = [], lists = [];
+  for (const p of parts) {
+    const verts = [], idx = [];
+    for (const [cx, cy, cz, hx, hy, hz] of p.boxes) {
+      const base = verts.length;
+      for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { verts.push([cx + sx * hx, cy - hy, cz + sz * hz]); verts.push([cx + sx * hx, cy + hy, cz + sz * hz]); }
+      const band = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1].map((k) => base + k);
+      if (idx.length) idx.push(idx[idx.length - 1], band[0]); // join: repeated vertices (triangles without area)
+      idx.push(...band);
+    }
+    const vb = Buffer.alloc(verts.length * p.stride);
+    verts.forEach((v, i) => { vb.writeInt16LE(v[0], i * p.stride); vb.writeInt16LE(v[1], i * p.stride + 2); vb.writeInt16LE(v[2], i * p.stride + 4); });
+    const d = Buffer.alloc(LD.MODEL_PART);
+    p.t.forEach((v, k) => d.writeFloatLE(v, 4 * k)); p.r.forEach((v, k) => d.writeFloatLE(v, 12 + 4 * k));
+    d.writeUInt32LE(p.stride === 20 ? 0x152 : 0x52, 0x18); d.writeUInt32LE(vb.length, 0x1c); d.writeUInt32LE(LD.PRIM_TRIANGLE_STRIP, 0x20);
+    d.writeUInt16LE(LD.MODEL_PART, 0x24); d.writeUInt16LE(idx.length - 2, 0x26); d.writeUInt16LE(verts.length, 0x28);
+    descs.push(Buffer.concat([d, vb]));
+    const ib = Buffer.alloc(idx.length * 2);
+    idx.forEach((v, i) => ib.writeUInt16LE(v, 2 * i));
+    lists.push(ib);
+  }
+  // part list: head (8) + table (8 per part) + parents, then the parts
+  const tableLen = 8 + 8 * n, parentsLen = (n + 3) & ~3;
+  const head = Buffer.alloc(tableLen + parentsLen);
+  head[0] = n; head.writeUInt16LE(tableLen, 2);
+  head.writeUInt32LE(8, 8); head.writeUInt32LE(0x18, 12); // part 0: the object itself (no vertices)
+  let off = tableLen + parentsLen;
+  descs.forEach((dsc, i) => { head.writeUInt32LE(off, 8 + 8 * (i + 1)); head.writeUInt32LE(dsc.length, 12 + 8 * (i + 1)); off += dsc.length; });
+  head[tableLen] = 0xff;
+  parts.forEach((p, i) => { head[tableLen + 1 + i] = p.parent; });
+  const partList = Buffer.concat([head].concat(descs));
+  const listTable = Buffer.alloc(8 * parts.length);
+  let lo = listTable.length;
+  lists.forEach((l, i) => { listTable.writeUInt32LE(lo, 8 * i); listTable.writeUInt32LE(l.length, 8 * i + 4); lo += l.length; });
+  const top = Buffer.alloc(H);
+  top.writeUInt32LE(H, 0); top.writeUInt32LE(H + partList.length, 0x18);
+  return Buffer.concat([top, partList, listTable].concat(lists));
+}
+
+function modelBin() {
+  const empty = Buffer.from([0x50, 0, 0, 0]); // like the game's unused entries (too short to be a model)
+  const entries = [];
+  for (let t = 0; t < MODEL_COUNT; t++) entries.push(MODELS[t] ? modelEntry(MODELS[t]) : empty);
+  return bin0(entries);
+}
+
+// BIN0 archive (u32 'BIN0', u32 count, {offset, size} each, entries 16-byte aligned)
+function bin0(entries) {
   const dirLen = 8 + 8 * entries.length;
   const out = [Buffer.alloc(dirLen)];
   let off = (dirLen + 15) & ~15;
@@ -281,12 +349,14 @@ function syntheticGame(opts) {
   bump['map00rgb.tga'] = tga();
   bump['MAP01RGB.tga'] = tga({ bpp: 24, topFirst: true });
   const media = { StgData: stg, BumpData: bump };
+  // noShapes: neither collision shapes nor models; noModels: collision shapes only
   if (!(opts && opts.noShapes)) media.bin = { 'ATARI.bin': atariBin() };
+  if (!(opts && (opts.noShapes || opts.noModels))) media.bin['MODEL.bin'] = modelBin();
   const tree = { 'default.xbe': xbe(opts), media };
   return { tree, image: xiso(tree) };
 }
 
-module.exports = { mapSpec, mapObjects, rstart, gnd, groundHeight, tga, QUARTER_RGB, quarterAt, xbe, xiso, syntheticGame, SHAPES, PART_SHAPE, OTHERS0, TYPE_ROCK, atariBin };
+module.exports = { mapSpec, mapObjects, rstart, gnd, groundHeight, tga, QUARTER_RGB, quarterAt, xbe, xiso, syntheticGame, SHAPES, PART_SHAPE, OTHERS0, TYPE_ROCK, atariBin, MODELS, modelEntry, modelBin };
 
 if (require.main === module) {
   const out = process.argv[2];

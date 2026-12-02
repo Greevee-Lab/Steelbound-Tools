@@ -81,9 +81,19 @@ in both views. The editor reads them from the collision shapes in your copy
 collisions – while it runs; nothing of it is saved or put into a variant file.
 Each collision surface is drawn as its own box: walls are thin plates, roofs
 flat ones, and a large building shows up as its hollow shell with what stands
-inside it. Items without a collision
-shape, or with a shape made of several moving parts, are drawn with a dashed
-stand-in size, and the panel says so.
+inside it.
+
+Many objects have no collision shape (or one made of several moving parts that
+the editor does not read). For them the editor reads the object's own **3D
+model** (`media/bin/MODEL.bin`, also only while it runs): the model's
+positions are in the same frame and unit as the collision shapes, so the size
+fits. Each connected piece of the model becomes a box, and the closest pieces
+are merged until at most 32 boxes are left – a group of huts stays a group of
+huts instead of one block. Some models have turned parts (a mast with an arm,
+for example); the order of the turns is not known, so such a part is drawn as a
+box that holds it in any turn, and the panel says the size may look a little
+larger. The panel names where a size comes from (collision shape or model).
+Only items with neither are drawn with a dashed stand-in size.
 
 When you move or turn something so that its footprint overlaps another one
 (and did not in the original), both are outlined in red and the panel and the

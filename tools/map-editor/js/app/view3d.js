@@ -2,7 +2,8 @@
 // view3d.js - simplified 3D preview with three.js: the ground from your own
 // copy's height data (a flat plane with a grid without it), optionally painted
 // with the map image of your copy, bases, their buildings and the other map
-// objects at their real size (the boxes of your copy's collision shapes; dashed
+// objects at their real size (the boxes of your copy's collision shapes, or of
+// their 3D models where they have none; dashed
 // grey stand-ins where a size is unknown), start points and container home
 // bases as markers. Free orbit camera and a walker's eye height; bases,
 // buildings, movable objects and start points can be picked and dragged, in

@@ -42,10 +42,16 @@ test('display: real sizes from the shapes, stand-ins without, other objects list
   const p = d.parts.find((x) => x.type === 0x3ae);
   assert.deepEqual(p.size, [20, 8, 30]);
   assert.equal(p.exact, true);
+  assert.equal(p.sizeFrom, 'collision');
   const q = d.parts.find((x) => x.type === 0x3b2);
-  assert.equal(q.exact, false);
-  assert.deepEqual(q.size, SC.SHAPES.part[0x3b2]);
-  assert.deepEqual(d.others.map((o) => [o.id, o.movable, o.exact]), [[28, true, false], [29, true, true], [30, false, true], [31, true, false], [32, false, false]]);
+  assert.deepEqual([q.exact, q.sizeFrom, q.approx], [true, 'model', false], 'no collision shape: the size of its model');
+  assert.deepEqual(q.size, [24, 6, 6]);
+  assert.equal(q.boxes.length, 2);
+  assert.deepEqual(d.others.map((o) => [o.id, o.movable, o.exact, o.sizeFrom, o.approx]),
+    [[28, true, true, 'model', true], [29, true, true, 'collision', false], [30, false, true, 'collision', false], [31, true, true, 'model', false], [32, false, false, null, false]]);
+  const coll = SC.display(await map0({ noModels: true }), newVariant(), 0);
+  const qc = coll.parts.find((x) => x.type === 0x3b2);
+  assert.deepEqual([qc.exact, qc.size], [false, SC.SHAPES.part[0x3b2]], 'without MODEL.bin: the stand-in');
   assert.match(d.others.find((o) => o.id === 30).fixed, /keeps its own height/);
   assert.match(d.others.find((o) => o.id === 32).fixed, /special object/);
   assert.equal(d.bases[0].exact, true);
@@ -116,4 +122,22 @@ test('overlap hint: only new overlaps of moved items, named in both directions; 
   assert.ok(!e.overlaps.some((p) => p.a.kind === 'building' && p.b.kind === 'base' && p.b.id === 0), 'carried buildings do not overlap their own base anew');
   // the original objects stay untouched
   assert.equal(rock.x, 306000);
+});
+
+test('overlap hint: sizes from models count like collision shapes, piece by piece', async () => {
+  const md = await map0();
+  const huts = md.parts.find((p) => p.type === 0x3b2); // two huts 14 m apart (model, no collision shape)
+  const c = Math.cos(huts.yaw), s = Math.sin(huts.yaw);
+  const at = (lx, lz) => [Math.round(huts.x + lx * c + lz * s), Math.round(huts.z - lx * s + lz * c)]; // the game's turn
+  // the shed (object #31, 12 x 8 m from its model) onto the second hut
+  const v = newVariant();
+  SC.moveObject(v, md, 31, ...at(900, 100));
+  const d = SC.display(md, v, 0);
+  assert.deepEqual(SC.overlapsOf(d, { kind: 'object', id: 31 }), [{ kind: 'building', id: huts.index }]);
+  // between the huts, turned like them: no overlap - the huts are two boxes, not one block
+  const w = newVariant();
+  SC.moveObject(w, md, 31, ...at(0, 0));
+  SC.setObjectYaw(w, md, 31, MV.radToCdeg(huts.yaw));
+  const e = SC.display(md, w, 0);
+  assert.deepEqual(SC.overlapsOf(e, { kind: 'object', id: 31 }), []);
 });

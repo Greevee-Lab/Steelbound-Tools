@@ -14,6 +14,9 @@
 //                                 own entry, so buildings, bases and other
 //                                 objects show at their real size (footprint
 //                                 and height) instead of placeholders
+//   media/bin/MODEL.bin           3D models; for objects without a readable
+//                                 collision shape the outline of the object's
+//                                 own model gives the real size instead
 //
 // The table places below are those of the one supported release (the World
 // disc, the same release the Steelbound client patches). The program file is
@@ -58,6 +61,23 @@
   const NO_SHAPE = 0xffff;
   const ATARI_MAX_ENTRIES = 4096, ATARI_MAX_ENTRY = 1 << 20, ATARI_MAX_NODES = 4096, ATARI_MAX_DEPTH = 16, ATARI_NODE = 0x20;
   const SHAPE_MAX_CM = 2000000;   // 20 km - anything larger is not a shape
+  // 3D models (media/bin/MODEL.bin), read the way the game reads them (see README, "Real sizes"): the same BIN0
+  // archive; a map object's type at +2 is the number of its model. An entry: +0 u32 offset of the part list H,
+  // +0x18 u32 offset of the index lists ({u32 offset (from there), u32 size} per part from part 1 on). At H:
+  // u8 number of parts, +2 u16 offset (from H) of the parents (u8 per part, part 0 = the object itself), from +8
+  // {u32 offset (from H) of the part, u32 size} per part. A part: f32 x/y/z where its origin sits in its parent
+  // (cm), f32 x/y/z turn (rad), +0x1C u32 size of its vertices, +0x20 u32 kind of drawing (6 = triangle strip),
+  // +0x24 u16 offset of its vertices (from the part), +0x26 u16 number of triangles, +0x28 u16 number of vertices.
+  // A vertex is 16 or 20 bytes and starts with its position: three i16 in cm, in the object's frame - the same
+  // frame and unit as the collision shapes (where both exist they match). The editor joins the triangles into the
+  // connected pieces of the model, one box each, and merges the closest pieces into at most MODEL_MAX_BOXES boxes.
+  // The order of the three turns of a part is not known: a part that is turned (or hangs on a turned one) is only
+  // bounded - a cube around its origin that holds it in any turn - and its shape counts as approximate.
+  const MODEL_PATH = 'media/bin/MODEL.bin';
+  const MODEL_MAX_ENTRY = 4 << 20, MODEL_MAX_PARTS = 64, MODEL_MAX_PIECES = 4096, MODEL_MAX_BOXES = 32, MODEL_PART = 0x30;
+  const MODEL_STRIDES = [16, 20];
+  const PRIM_TRIANGLE_STRIP = 6;
+  const PIECE_PAD_CM = 50;        // a flat piece counts as 50 cm thick when the editor merges pieces
 
   const u16 = (b, o) => b[o] | (b[o + 1] << 8);
   const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
@@ -195,8 +215,8 @@
   }
 
   // ------------------------------------------------------------------ collision shapes
-  // BIN0 archive -> {count, entry(i) -> Uint8Array|null} or null
-  function parseBin0(b) {
+  // BIN0 archive -> {count, entry(i) -> Uint8Array|null} or null (maxEntry: largest entry that is read)
+  function parseBin0(b, maxEntry = ATARI_MAX_ENTRY) {
     if (!b || b.length < 8 || u32(b, 0) !== BIN0_MAGIC) return null;
     const count = u32(b, 4);
     if (count < 1 || count > ATARI_MAX_ENTRIES || 8 + count * 8 > b.length) return null;
@@ -205,7 +225,7 @@
       entry(i) {
         if (!Number.isInteger(i) || i < 0 || i >= count) return null;
         const off = u32(b, 8 + 8 * i), size = u32(b, 12 + 8 * i);
-        if (size < 0x14 || size > ATARI_MAX_ENTRY || off + size > b.length) return null;
+        if (size < 0x14 || size > maxEntry || off + size > b.length) return null;
         return b.subarray(off, off + size);
       },
     };
@@ -243,6 +263,126 @@
     return { radius, boxes, min, max };
   }
 
+  // ------------------------------------------------------------------ models
+  const boxVolume = (b) => (b.max[0] - b.min[0] + PIECE_PAD_CM) * (b.max[1] - b.min[1] + PIECE_PAD_CM) * (b.max[2] - b.min[2] + PIECE_PAD_CM);
+  const boxUnion = (a, b) => ({ min: [0, 1, 2].map((k) => Math.min(a.min[k], b.min[k])), max: [0, 1, 2].map((k) => Math.max(a.max[k], b.max[k])) });
+  const boxInside = (a, b) => [0, 1, 2].every((k) => a.min[k] >= b.min[k] && a.max[k] <= b.max[k]);
+  // drop boxes that lie inside another one (of two equal boxes the first stays)
+  const dropInner = (bs) => bs.filter((a, i) => !bs.some((b, j) => j !== i && boxInside(a, b) && (!boxInside(b, a) || j < i)));
+
+  // Pieces (boxes {min, max}) -> at most max boxes: boxes inside another one are dropped, then the two boxes whose
+  // common box adds the least volume are merged until few enough are left. Deterministic (fixed order).
+  function mergePieces(pieces, max) {
+    let bs = dropInner(pieces);
+    while (bs.length > max) {
+      let best = null;
+      for (let i = 0; i < bs.length; i++) {
+        for (let j = i + 1; j < bs.length; j++) {
+          const cost = boxVolume(boxUnion(bs[i], bs[j])) - boxVolume(bs[i]) - boxVolume(bs[j]);
+          if (!best || cost < best.cost) best = { cost, i, j };
+        }
+      }
+      const m = boxUnion(bs[best.i], bs[best.j]);
+      bs.splice(best.j, 1);
+      bs[best.i] = m;
+      bs = dropInner(bs);
+    }
+    return bs;
+  }
+
+  // Connected pieces of one part's triangle strip: the corners of a triangle belong together, and so do vertices at
+  // the same place (a corner with two normals is stored twice). Triangles that repeat a vertex only join strips and
+  // are skipped. -> [{min, max}] in the part's frame (pieces with area only), or null if an index lies outside the
+  // vertices
+  function stripPieces(pos, n, idx, prims) {
+    const up = new Int32Array(n);
+    for (let i = 0; i < n; i++) up[i] = i;
+    const root = (x) => { while (up[x] !== x) { up[x] = up[up[x]]; x = up[x]; } return x; };
+    const join = (a, b) => { a = root(a); b = root(b); if (a !== b) up[b] = a; };
+    const at = new Map();
+    for (let i = 0; i < n; i++) {
+      const key = pos[3 * i] + ',' + pos[3 * i + 1] + ',' + pos[3 * i + 2];
+      if (at.has(key)) join(at.get(key), i); else at.set(key, i);
+    }
+    const used = new Uint8Array(n);
+    for (let j = 0; j < prims; j++) {
+      const a = idx(j), b = idx(j + 1), c = idx(j + 2);
+      if (a >= n || b >= n || c >= n) return null;
+      if (a === b || b === c || a === c) continue;
+      join(a, b); join(b, c);
+      used[a] = used[b] = used[c] = 1;
+    }
+    const pieces = new Map();
+    for (let i = 0; i < n; i++) {
+      if (!used[i]) continue;
+      const r = root(i), v = [pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]];
+      const p = pieces.get(r);
+      if (!p) { pieces.set(r, { min: v.slice(), max: v.slice() }); continue; }
+      for (let k = 0; k < 3; k++) { p.min[k] = Math.min(p.min[k], v[k]); p.max[k] = Math.max(p.max[k], v[k]); }
+    }
+    // a piece without area (all its triangles in one point or on one line) is no surface
+    return [...pieces.values()].filter((p) => [0, 1, 2].filter((k) => p.max[k] > p.min[k]).length >= 2);
+  }
+
+  // One model entry -> {radius, boxes: [{cx, cy, cz, hx, hy, hz}] (object frame, cm), min, max, source: 'model',
+  // approx: true when a turned part is only bounded} or null if it breaks a rule of the layout (see MODEL_PATH)
+  function parseModel(e) {
+    if (!e || e.length < 0x20) return null;
+    const H = u32(e, 0);
+    if (H < 0x20 || H + 8 > e.length) return null;
+    const n = e[H];
+    if (n < 2 || n > MODEL_MAX_PARTS || H + 8 + 8 * n > e.length) return null;
+    const parents = H + u16(e, H + 2), lists = u32(e, 0x18);
+    if (parents + n > e.length || lists + 8 * (n - 1) > e.length) return null;
+    // origin of each part in the object's frame: exact while nothing above it is turned, otherwise only known to
+    // lie within unsure[p] cm of origin[p]
+    const origin = [[0, 0, 0]], unsure = [0], turned = [false];
+    const pieces = [];
+    let approx = false;
+    for (let p = 1; p < n; p++) {
+      const q = e[parents + p];
+      if (q >= p) return null;
+      const d = H + u32(e, H + 8 + 8 * p);
+      if (d + MODEL_PART > e.length) return null;
+      const t = [f32(e, d), f32(e, d + 4), f32(e, d + 8)], r = [f32(e, d + 12), f32(e, d + 16), f32(e, d + 20)];
+      if (!t.concat(r).every(Number.isFinite) || t.some((v) => Math.abs(v) > SHAPE_MAX_CM)) return null;
+      if (turned[q]) { origin[p] = origin[q]; unsure[p] = unsure[q] + Math.hypot(t[0], t[1], t[2]); }
+      else { origin[p] = [0, 1, 2].map((k) => origin[q][k] + t[k]); unsure[p] = unsure[q]; }
+      turned[p] = turned[q] || r.some((v) => v !== 0);
+      const verts = u16(e, d + 0x28);
+      if (!verts) continue;
+      const size = u32(e, d + 0x1c), stride = size / verts, vb = d + u16(e, d + 0x24), prims = u16(e, d + 0x26);
+      if (MODEL_STRIDES.indexOf(stride) < 0 || u32(e, d + 0x20) !== PRIM_TRIANGLE_STRIP || vb + size > e.length) return null;
+      const io = lists + u32(e, lists + 8 * (p - 1)), isz = u32(e, lists + 8 * (p - 1) + 4);
+      if (!prims || isz !== (prims + 2) * 2 || io + isz > e.length) return null;
+      const pos = new Int16Array(3 * verts);
+      for (let i = 0; i < verts; i++) for (let k = 0; k < 3; k++) pos[3 * i + k] = u16(e, vb + i * stride + 2 * k);
+      const own = stripPieces(pos, verts, (j) => u16(e, io + 2 * j), prims);
+      if (!own) return null;
+      if (!own.length) continue;
+      if (turned[p] || unsure[p]) {
+        // a cube around the part's origin that holds every used vertex in any turn
+        let reachCm = 0;
+        for (const b of own) for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) reachCm = Math.max(reachCm, Math.hypot(x, y, z));
+        const h = unsure[p] + reachCm, o = origin[p];
+        pieces.push({ min: [o[0] - h, o[1] - h, o[2] - h], max: [o[0] + h, o[1] + h, o[2] + h] });
+        approx = true;
+      } else {
+        for (const b of own) pieces.push({ min: [0, 1, 2].map((k) => b.min[k] + origin[p][k]), max: [0, 1, 2].map((k) => b.max[k] + origin[p][k]) });
+      }
+      if (pieces.length > MODEL_MAX_PIECES) return null;
+    }
+    if (!pieces.length) return null;
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    let radius = 0;
+    const boxes = mergePieces(pieces, MODEL_MAX_BOXES).map((b) => {
+      for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], b.min[k]); max[k] = Math.max(max[k], b.max[k]); }
+      radius = Math.max(radius, Math.hypot(Math.max(-b.min[0], b.max[0]), Math.max(-b.min[1], b.max[1]), Math.max(-b.min[2], b.max[2])));
+      return { cx: (b.min[0] + b.max[0]) / 2, cy: (b.min[1] + b.max[1]) / 2, cz: (b.min[2] + b.max[2]) / 2, hx: (b.max[0] - b.min[0]) / 2, hy: (b.max[1] - b.min[1]) / 2, hz: (b.max[2] - b.min[2]) / 2 };
+    });
+    return { radius: Math.ceil(radius), boxes, min, max, source: 'model', approx };
+  }
+
   // Shapes of a game: reads ATARI.bin once; shapeOf(index) -> shape|null (parsed on first use)
   async function gameShapes(game) {
     if (game.shapes !== undefined) return game.shapes;
@@ -258,6 +398,22 @@
       },
     };
     return game.shapes;
+  }
+
+  // Models of a game: reads MODEL.bin once; modelOf(type) -> shape|null (parsed on first use)
+  async function gameModels(game) {
+    if (game.models !== undefined) return game.models;
+    const bin = parseBin0(await game.source.read(MODEL_PATH), MODEL_MAX_ENTRY);
+    if (!bin) { game.models = null; return null; }
+    const cache = new Map();
+    game.models = {
+      count: bin.count,
+      modelOf(type) {
+        if (!cache.has(type)) cache.set(type, parseModel(bin.entry(type)));
+        return cache.get(type);
+      },
+    };
+    return game.models;
   }
 
   // Height in cm at x/z (cm), bilinear between cell corners; 0 without ground data
@@ -284,22 +440,26 @@
   }
 
   // -> {map, bases:[...], parts:[...], others:[...], starts|null, startsEnabled, ctc, ground|null, mapImage|null,
-  //     shapes: true when ATARI.bin was read}; every object gets shape (parseAtari) or null
+  //     shapes: true when ATARI.bin or MODEL.bin was read}; every object gets shape: its collision shape
+  //     (parseAtari, source 'collision'), else the outline of its own model (parseModel, source 'model'), else null
   async function loadMap(game, map) {
     if (game.maps.has(map)) return game.maps.get(map);
     const objs = readObjects(game.xbe, map);
     const bases = objs.filter((o) => o.kind === 'base').map((o) => Object.assign(o, { strength: strengthOf(o.strengthByte) }));
     const parts = objs.filter((o) => o.kind === 'part');
     const others = objs.filter((o) => o.kind === 'other');
-    const shapes = await gameShapes(game);
-    for (const o of objs) o.shape = shapes ? shapes.shapeOf(o.atari) : null;
+    const shapes = await gameShapes(game), models = await gameModels(game);
+    for (const o of objs) {
+      const c = shapes ? shapes.shapeOf(o.atari) : null;
+      o.shape = c ? Object.assign({ source: 'collision' }, c) : models ? models.modelOf(o.type) : null;
+    }
     const rst = parseRstart(await game.source.read('media/StgData/rstart' + two(map) + '.rst'));
     const ground = parseGround(await game.source.read('media/BumpData/map' + two(map) + '.gnd'));
     const mapImage = parseTga(await game.source.read('media/BumpData/map' + two(map) + 'rgb.tga'));
     const m = {
       map, objects: objs, bases, parts, others,
       starts: rst ? rst.starts : null, startsEnabled: rst ? rst.enabled : false,
-      ctc: readCtc(game.xbe, map), ground, mapImage, shapes: !!shapes,
+      ctc: readCtc(game.xbe, map), ground, mapImage, shapes: !!(shapes || models),
     };
     game.maps.set(map, m);
     return m;
@@ -341,8 +501,9 @@
     LOC_TITLE_ID, CHECK_CALLS, T_MAP_OBJECTS, T_CTC_HOME0, T_CTC_HOME1, T_CTC_SIDES, CTC_SIDES_PER_MAP, MAPS, OBJ_SIZE,
     TYPE_END, TYPE_BASE, FLAG_BASE, PART_TYPES, TYPE_START, RSTART_SIZE, GRID, CELL_CM, GND_SIZE, TGA_MAX_SIDE, GameDataError,
     ATARI_PATH, BIN0_MAGIC, NO_SHAPE, ATARI_NODE, ATARI_MAX_NODES,
+    MODEL_PATH, MODEL_MAX_PARTS, MODEL_MAX_PIECES, MODEL_MAX_BOXES, MODEL_PART, MODEL_STRIDES, PRIM_TRIANGLE_STRIP,
     parseXbe, recognise, readObjects, readCtc, parseRstart, parseGround, parseTga, heightAt, strengthOf, openGame, loadMap,
-    parseBin0, parseAtari, gameShapes,
+    parseBin0, parseAtari, gameShapes, parseModel, mergePieces, gameModels,
     imageSource, folderSource,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
