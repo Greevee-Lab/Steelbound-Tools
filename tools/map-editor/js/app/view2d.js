@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// view2d.js - top view of a map on a canvas: ground height as shaded relief
-// (or a plain grid without ground data), the bases with their buildings, the
-// Battle Royal start points and the Capture the Container home bases.
+// view2d.js - top view of a map on a canvas: the map image of your copy and/or
+// the ground height as shaded relief (or a plain grid without either), the
+// bases with their buildings, the Battle Royal start points and the Capture the
+// Container home bases.
 // North (+z) is up, x grows to the right; a heading of 0 points up and turns
 // clockwise, like a compass.
 (function () {
@@ -36,6 +37,16 @@
     return c;
   }
 
+  // map image {w, h, rgba} (row 0 = north) -> canvas
+  function imageCanvas(im) {
+    const c = document.createElement('canvas');
+    c.width = im.w; c.height = im.h;
+    c.getContext('2d').putImageData(new ImageData(im.rgba, im.w, im.h), 0, 0);
+    return c;
+  }
+
+  const BG_MODES = ['map', 'relief', 'both'];
+
   class View2D {
     constructor(canvas, cb) {
       this.c = canvas;
@@ -46,6 +57,8 @@
       this.scale = 0.05; // px per m
       this.cx = WORLD_M / 2; this.cz = WORLD_M / 2;
       this.relief = null; this.reliefFor = null;
+      this.mapCanvas = null; this.mapFor = null;
+      this.bg = 'both'; this.mapAlpha = 0.7; // background: map image, relief or both (image over relief)
       this.drag = null;
       this._raf = 0;
       canvas.tabIndex = 0;
@@ -71,9 +84,18 @@
       const newMap = !this.d || this.d.map !== d.map;
       this.d = d; this.sel = sel;
       if (d.ground !== this.reliefFor) { this.relief = d.ground ? reliefCanvas(d.ground, 280) : null; this.reliefFor = d.ground; }
+      if (d.mapImage !== this.mapFor) { this.mapCanvas = d.mapImage ? imageCanvas(d.mapImage) : null; this.mapFor = d.mapImage; }
       if (newMap) this.fit();
       this.render();
     }
+    // background: mode 'map' | 'relief' | 'both', alpha 0..1 = opacity of the map image
+    setBackground(mode, alpha) {
+      if (BG_MODES.indexOf(mode) >= 0) this.bg = mode;
+      if (Number.isFinite(alpha)) this.mapAlpha = Math.min(1, Math.max(0, alpha));
+      this.render();
+    }
+    // what is drawn now: without a readable map image only the relief
+    shownBackground() { return this.mapCanvas ? this.bg : 'relief'; }
     fit() {
       this.autoFit = true; // until the user zooms or pans, a new size fits the map again
       if (!this.w) return;
@@ -102,12 +124,15 @@
       ctx.fillRect(0, 0, this.w, this.h);
       if (!d) return;
       const x0 = this.sx(0), y0 = this.sy(WORLD_M * 100), size = WORLD_M * this.scale;
-      if (this.relief) {
-        ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(this.relief, x0, y0, size, size);
-      } else {
-        ctx.fillStyle = '#1f2a22';
-        ctx.fillRect(x0, y0, size, size);
+      const bg = this.shownBackground();
+      ctx.imageSmoothingEnabled = true;
+      if (bg !== 'map' && this.relief) ctx.drawImage(this.relief, x0, y0, size, size);
+      else { ctx.fillStyle = bg === 'map' ? '#101214' : '#1f2a22'; ctx.fillRect(x0, y0, size, size); }
+      if (bg !== 'relief') {
+        // the image covers the whole 14 km square, one pixel per ground cell (same placement as the relief)
+        ctx.globalAlpha = this.mapAlpha;
+        ctx.drawImage(this.mapCanvas, x0, y0, size, size);
+        ctx.globalAlpha = 1;
       }
       // grid: 1 km, finer when zoomed in
       const step = this.scale > 0.6 ? 100 : this.scale > 0.15 ? 500 : 1000;
@@ -249,7 +274,7 @@
     }
   }
 
-  const api = { View2D, COLORS, sideColor, WORLD_M };
+  const api = { View2D, COLORS, sideColor, WORLD_M, BG_MODES };
   globalThis.SBME = globalThis.SBME || {};
   globalThis.SBME.view2d = api;
 })();

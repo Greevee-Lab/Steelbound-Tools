@@ -8,6 +8,8 @@
 //   media/StgData/rstartNN.rst    Battle Royal start points of map NN
 //   media/BumpData/mapNN.gnd      ground height of map NN (first plane:
 //                                 280 x 280 heights in cm, 50 m per cell)
+//   media/BumpData/mapNNrgb.tga   overview image of map NN (ground colours,
+//                                 280 x 280, one pixel per 50 m cell)
 //
 // The table places below are those of the one supported release (the World
 // disc, the same release the Steelbound client patches). The program file is
@@ -37,6 +39,7 @@
   const RSTART_SIZE = 4 + 10 * 32;
   const GRID = 280, CELL_CM = 5000;
   const GND_SIZE = GRID * GRID * 4 * 3;
+  const TGA_MAX_SIDE = 2048;
 
   const u16 = (b, o) => b[o] | (b[o + 1] << 8);
   const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
@@ -146,6 +149,33 @@
     return h;
   }
 
+  // mapNNrgb.tga -> {w, h, rgba: Uint8ClampedArray (w*h*4, opaque)} with row 0 = north (largest z), or null.
+  // Only plain uncompressed true-colour files (type 2, 24 or 32 bit) are read; anything else is null.
+  // Orientation: shown the normal way (TGA origin honoured), the image has x to the right and z growing
+  // DOWN - row y covers z = y * 50 m .. (y + 1) * 50 m. Measured on all maps of the World disc that have
+  // ground data: only this placement makes the image's brightness follow the slopes of mapNN.gnd
+  // (see README, "Map image"). A north-up view therefore shows it upside down compared to an image viewer.
+  function parseTga(b) {
+    if (!b || b.length < 18) return null;
+    const idLen = b[0], cmapType = b[1], type = b[2];
+    const w = u16(b, 12), h = u16(b, 14), bpp = b[16], desc = b[17];
+    if (cmapType !== 0 || type !== 2 || (bpp !== 24 && bpp !== 32)) return null;
+    if (w < 1 || h < 1 || w > TGA_MAX_SIDE || h > TGA_MAX_SIDE || (desc & 0x10)) return null; // no right-to-left files
+    const bp = bpp / 8, off = 18 + idLen;
+    if (off + w * h * bp > b.length) return null;
+    const topFirst = (desc & 0x20) !== 0;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let r = 0; r < h; r++) {
+      // file row r is shown at row (topFirst ? r : h-1-r); north-up row = h-1-shown row
+      const out = topFirst ? h - 1 - r : r;
+      let o = off + r * w * bp, d = out * w * 4;
+      for (let x = 0; x < w; x++, o += bp, d += 4) {
+        rgba[d] = b[o + 2]; rgba[d + 1] = b[o + 1]; rgba[d + 2] = b[o]; rgba[d + 3] = 255;
+      }
+    }
+    return { w, h, rgba };
+  }
+
   // Height in cm at x/z (cm), bilinear between cell corners; 0 without ground data
   function heightAt(ground, x, z) {
     if (!ground) return 0;
@@ -169,7 +199,7 @@
     return { xbe, source, maps: new Map() };
   }
 
-  // -> {map, bases:[...], parts:[...], others:[...], starts|null, startsEnabled, ctc, ground|null}
+  // -> {map, bases:[...], parts:[...], others:[...], starts|null, startsEnabled, ctc, ground|null, mapImage|null}
   async function loadMap(game, map) {
     if (game.maps.has(map)) return game.maps.get(map);
     const objs = readObjects(game.xbe, map);
@@ -178,10 +208,11 @@
     const others = objs.filter((o) => o.kind === 'other');
     const rst = parseRstart(await game.source.read('media/StgData/rstart' + two(map) + '.rst'));
     const ground = parseGround(await game.source.read('media/BumpData/map' + two(map) + '.gnd'));
+    const mapImage = parseTga(await game.source.read('media/BumpData/map' + two(map) + 'rgb.tga'));
     const m = {
       map, objects: objs, bases, parts, others,
       starts: rst ? rst.starts : null, startsEnabled: rst ? rst.enabled : false,
-      ctc: readCtc(game.xbe, map), ground,
+      ctc: readCtc(game.xbe, map), ground, mapImage,
     };
     game.maps.set(map, m);
     return m;
@@ -221,8 +252,8 @@
 
   const api = {
     LOC_TITLE_ID, CHECK_CALLS, T_MAP_OBJECTS, T_CTC_HOME0, T_CTC_HOME1, T_CTC_SIDES, CTC_SIDES_PER_MAP, MAPS, OBJ_SIZE,
-    TYPE_END, TYPE_BASE, FLAG_BASE, PART_TYPES, TYPE_START, RSTART_SIZE, GRID, CELL_CM, GND_SIZE, GameDataError,
-    parseXbe, recognise, readObjects, readCtc, parseRstart, parseGround, heightAt, strengthOf, openGame, loadMap,
+    TYPE_END, TYPE_BASE, FLAG_BASE, PART_TYPES, TYPE_START, RSTART_SIZE, GRID, CELL_CM, GND_SIZE, TGA_MAX_SIDE, GameDataError,
+    parseXbe, recognise, readObjects, readCtc, parseRstart, parseGround, parseTga, heightAt, strengthOf, openGame, loadMap,
     imageSource, folderSource,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;

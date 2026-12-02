@@ -157,6 +157,9 @@ async function main() {
     const setValue = (id, v, evt) => ev('(() => { const e = document.getElementById("' + id + '"); e.value = ' + JSON.stringify(v) + '; e.dispatchEvent(new Event("' + (evt || 'change') + '", { bubbles: true })); })()');
     const check = (id) => ev('(() => { const e = document.getElementById("' + id + '"); e.checked = true; e.dispatchEvent(new Event("change", { bubbles: true })); })()');
 
+    // background of the top view: mode button + opacity slider
+    const bgPick = (mode, alpha) => ev('(() => { document.querySelector(\'#bgSeg button[data-bg="' + mode + '"]\').click(); const a = document.getElementById("bgAlpha"); a.value = "' + alpha + '"; a.dispatchEvent(new Event("input", { bubbles: true })); })()');
+
     await until('!!(window.SBME && SBME.app)', 'app start');
     const three = await ev('JSON.stringify({ rev: THREE.REVISION, gl: SBME.app.v3.ok })').then(JSON.parse);
     step('page loads (file://, CSP, no network), three.js as classic script, WebGL', three.rev === '186' && three.gl, three);
@@ -170,6 +173,11 @@ async function main() {
         await ev('SBME.app.selectMap(' + m + ', false)');
         await sleep(800);
         await shot('own_map' + String(m).padStart(2, '0') + '_split.png');
+        for (const [bg, a] of [['map', 100], ['relief', 100]]) {
+          await bgPick(bg, a);
+          await shot('own_map' + String(m).padStart(2, '0') + '_' + bg + '.png');
+        }
+        await bgPick('both', 70);
         await ev('SBME.app.setView("3d")');
         await shot('own_map' + String(m).padStart(2, '0') + '_3d.png');
         await ev('(() => { SBME.app.state.sel = { kind: "base", id: SBME.app.state.md.bases[0].baseId }; SBME.app.update(); document.getElementById("btnEye").click(); })()');
@@ -213,6 +221,47 @@ async function main() {
     const opened = await ev('JSON.stringify({ map: SBME.app.state.map, bases: document.querySelectorAll("#baseList li").length, opts: document.getElementById("mapSel").options.length, label: document.getElementById("mapSel").selectedOptions[0].textContent, ground: !!SBME.app.state.md.ground })').then(JSON.parse);
     step('game image opened: map list, first map with bases, ground data', opened.map === 0 && opened.bases === 3 && opened.opts === 27 && opened.ground, opened);
     await shot('shot_split.png');
+
+    // ---- map image as background of the top view (self-made image: four coloured quarters)
+    // colour of the top view at a world point (metres), after the next frame
+    const pixelAt = async (xm, zm) => {
+      await sleep(250);
+      return ev('(() => { const v = SBME.app.v2; const d = v.ctx.getImageData(Math.round(v.sx(' + xm * 100 + ')), Math.round(v.sy(' + zm * 100 + ')), 1, 1).data; return [d[0], d[1], d[2]]; })()');
+    };
+    const near = (a, b) => a.every((x, i) => Math.abs(x - b[i]) <= 6);
+    const quarters = async () => ({ sw: await pixelAt(1500, 1500), se: await pixelAt(12500, 1500), nw: await pixelAt(1500, 12500), ne: await pixelAt(12500, 12500) });
+    const quartersOk = (q) => near(q.sw, SG.QUARTER_RGB[0]) && near(q.se, SG.QUARTER_RGB[1]) && near(q.nw, SG.QUARTER_RGB[2]) && near(q.ne, SG.QUARTER_RGB[3]);
+    const bgDefault = await ev('JSON.stringify({ shown: SBME.app.v2.shownBackground(), active: document.querySelector("#bgSeg button.active").dataset.bg, ground: !document.getElementById("mapGroundF").hidden })').then(JSON.parse);
+    step('map image read from the game image, top view shows map image + relief by default', bgDefault.shown === 'both' && bgDefault.active === 'both' && bgDefault.ground, bgDefault);
+    await bgPick('map', 100);
+    const q0m = await quarters();
+    step('map image placed exactly: north up, east right (each quarter in its colour)', quartersOk(q0m), q0m);
+    await shot('shot_bg_map.png');
+    await bgPick('relief', 100);
+    const q0r = await quarters();
+    step('Relief: no map image colours', !near(q0r.ne, SG.QUARTER_RGB[3]) && !near(q0r.sw, SG.QUARTER_RGB[0]) && await ev('document.getElementById("bgAlpha").disabled'), q0r);
+    await bgPick('both', 50);
+    const q0b = await quarters();
+    step('Both at 50 %: map image mixed over the relief', !near(q0b.ne, SG.QUARTER_RGB[3]) && q0b.ne[0] > q0r.ne[0] + 30 && q0b.se[2] > q0r.se[2] + 30, { both: q0b.ne, relief: q0r.ne });
+    await shot('shot_bg_both.png');
+    const tex0 = await ev('JSON.stringify({ map: !!SBME.app.v3.groundMesh.material.map, w: SBME.app.v3.groundMesh.material.map && SBME.app.v3.groundMesh.material.map.image.width })').then(JSON.parse);
+    await ev('(() => { const c = document.getElementById("mapGround"); c.checked = false; c.dispatchEvent(new Event("change", { bubbles: true })); })()');
+    const tex0off = await ev('!!SBME.app.v3.groundMesh.material.map');
+    await ev('(() => { const c = document.getElementById("mapGround"); c.checked = true; c.dispatchEvent(new Event("change", { bubbles: true })); })()');
+    step('3D: map image on the ground, can be switched off', tex0.map && tex0.w === 280 && !tex0off && await ev('!!SBME.app.v3.groundMesh.material.map'), { on: tex0, off: tex0off });
+    await shot('shot_3d_mapground.png');
+    // map 1: other spelling, 24 bit, top row first, no ground -> same placement on the flat plane
+    await ev('SBME.app.selectMap(1, false)');
+    await bgPick('map', 100);
+    const q1 = await quarters();
+    step('map image in another spelling / bit depth / row order: same placement, also without ground', quartersOk(q1) && await ev('!!SBME.app.v3.groundMesh.material.map && !SBME.app.v3.grid.visible'), q1);
+    // map 2: no map image -> relief only, choices off
+    await ev('SBME.app.selectMap(2, false)');
+    const nob = await ev('JSON.stringify({ shown: SBME.app.v2.shownBackground(), mapBtn: document.querySelector(\'#bgSeg button[data-bg="map"]\').disabled, active: document.querySelector("#bgSeg button.active").dataset.bg, ground: document.getElementById("mapGroundF").hidden, mat: !!SBME.app.v3.groundMesh.material.map })').then(JSON.parse);
+    step('no readable map image: back to the relief, map choices off', nob.shown === 'relief' && nob.mapBtn && nob.active === 'relief' && nob.ground && !nob.mat, nob);
+    await ev('SBME.app.selectMap(0, false)');
+    await bgPick('both', 70);
+    await until('SBME.app.state.map === 0 && SBME.app.v2.shownBackground() === "both"', 'back on map 0');
 
     // ---- top view: drag base 1, turn with E
     const p1 = await ev('JSON.stringify(SBME.app.v2.screenOf("base", 1))').then(JSON.parse);

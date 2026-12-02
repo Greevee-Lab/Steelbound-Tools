@@ -59,7 +59,7 @@
     return {
       map: md.map, mode, applies, applyInMode: applies && !!(v.modes & MODE_BIT[mode]),
       bases, parts, starts: mode === 1 ? starts : [], allStarts: starts, ctcHome: mode === 2 ? home : null, origHome: orighome,
-      ground: md.ground, missing, startsMissing,
+      ground: md.ground, mapImage: md.mapImage || null, missing, startsMissing,
     };
   }
 

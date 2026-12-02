@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // synthetic-game.js - a tiny self-made "Line of Contact" for the Map Editor
 // tests: a program file with made-up map tables at the places the editor reads,
-// made-up start point files and made-up ground (smooth hills from sine waves),
+// made-up start point files, made-up ground (smooth hills from sine waves) and
+// made-up map images (four coloured quarters),
 // packed into a small Xbox disc image (XDVDFS). No game data: every number is
 // invented here; only the layout rules the editor looks for are the same.
 //
@@ -82,6 +83,31 @@ function gnd(m) {
     b.writeFloatLE(0, (n * n + k) * 4);
     b.writeUInt32LE((k * 2654435761) >>> 0, (2 * n * n + k) * 4); // not floats, like the real third plane
   }
+  return b;
+}
+
+// Made-up map image: the four quarters of the map in four colours, so a test can check the placement.
+// QUARTER_RGB[(z in north half ? 2 : 0) + (x in east half ? 1 : 0)] = [r, g, b]
+const QUARTER_RGB = [[200, 180, 40], [40, 60, 200], [40, 170, 60], [210, 40, 40]]; // SW yellow, SE blue, NW green, NE red
+function quarterAt(xCell, zCell, n) { return QUARTER_RGB[(zCell >= n / 2 ? 2 : 0) + (xCell >= n / 2 ? 1 : 0)]; }
+// opts: {size (default 280), bpp 24|32, topFirst} - written like the real files (bottom row first) unless topFirst
+function tga(opts) {
+  const o = Object.assign({ size: LD.GRID, bpp: 32, topFirst: false }, opts || {});
+  const n = o.size, bp = o.bpp / 8;
+  const b = Buffer.alloc(18 + n * n * bp + 26);
+  b[2] = 2;
+  b.writeUInt16LE(n, 12); b.writeUInt16LE(n, 14);
+  b[16] = o.bpp; b[17] = (o.bpp === 32 ? 8 : 0) | (o.topFirst ? 0x20 : 0);
+  for (let r = 0; r < n; r++) {
+    const shown = o.topFirst ? r : n - 1 - r; // row as shown in an image viewer
+    const z = shown; // shown row y covers z cell y (x right, z down)
+    for (let x = 0; x < n; x++) {
+      const c = quarterAt(x, z, n), q = 18 + (r * n + x) * bp;
+      b[q] = c[2]; b[q + 1] = c[1]; b[q + 2] = c[0];
+      if (bp === 4) b[q + 3] = 160 + (x % 90);
+    }
+  }
+  Buffer.from('TRUEVISION-XFILE.', 'latin1').copy(b, b.length - 18); // footer of a TGA 2.0 file (last byte stays 0)
   return b;
 }
 
@@ -193,11 +219,14 @@ function syntheticGame(opts) {
     if (s.starts) stg['rstart' + String(m).padStart(2, '0') + '.rst'] = rstart(m);
     if (s.ground) bump['map' + String(m).padStart(2, '0') + '.gnd'] = gnd(m);
   }
+  // map 0: like the real files; map 1: other spelling, 24 bit, top row first; map 2: none
+  bump['map00rgb.tga'] = tga();
+  bump['MAP01RGB.tga'] = tga({ bpp: 24, topFirst: true });
   const tree = { 'default.xbe': xbe(opts), media: { StgData: stg, BumpData: bump } };
   return { tree, image: xiso(tree) };
 }
 
-module.exports = { mapSpec, mapObjects, rstart, gnd, groundHeight, xbe, xiso, syntheticGame };
+module.exports = { mapSpec, mapObjects, rstart, gnd, groundHeight, tga, QUARTER_RGB, quarterAt, xbe, xiso, syntheticGame };
 
 if (require.main === module) {
   const out = process.argv[2];

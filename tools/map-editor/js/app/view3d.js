@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // view3d.js - simplified 3D preview with three.js: the ground from your own
-// copy's height data (a flat plane with a grid without it), bases and their
+// copy's height data (a flat plane with a grid without it), optionally painted
+// with the map image of your copy, bases and their
 // buildings as simple shapes, start points and container home bases as
 // markers. Free orbit camera and a walker's eye height; bases and start points
 // can be picked and dragged, in sync with the top view.
@@ -49,7 +50,8 @@
         ring: new T.TorusGeometry(38, 2.5, 8, 48).rotateX(Math.PI / 2),
       };
       this.labels = new Map();
-      this.d = null; this.sel = null; this.groundFor = undefined;
+      this.d = null; this.sel = null; this.groundFor = undefined; this.mapFor = undefined;
+      this.mapOnGround = true; this.groundMesh = null; this.groundTex = null;
       this.orbit = { tx: W / 2, ty: 0, tz: -W / 2, dist: 17000, theta: 0, phi: 0.95 };
       this.eye = null; // {x, z, yaw, pitch} in eye mode
       this.keys = new Set();
@@ -92,11 +94,42 @@
     }
     groundY(xcm, zcm) { return this.d && this.d.ground ? LD.heightAt(this.d.ground, xcm, zcm) / 100 : 0; }
 
-    buildGround(ground) {
-      for (const o of this.groundGroup.children.slice()) { this.groundGroup.remove(o); if (o.geometry) o.geometry.dispose(); }
+    // the map image {w, h, rgba} (row 0 = north) as texture: v = 1 at the north edge (z = 14 km)
+    mapTexture(im) {
+      const cv = document.createElement('canvas');
+      cv.width = im.w; cv.height = im.h;
+      cv.getContext('2d').putImageData(new ImageData(im.rgba, im.w, im.h), 0, 0);
+      const tex = new T.CanvasTexture(cv);
+      tex.colorSpace = T.SRGBColorSpace;
+      tex.anisotropy = Math.min(8, this.r.capabilities.getMaxAnisotropy());
+      return tex;
+    }
+    groundMaterial() {
+      const flat = !this.d || !this.d.ground;
+      if (this.mapOnGround && this.groundTex) return new T.MeshLambertMaterial({ map: this.groundTex });
+      return flat ? new T.MeshLambertMaterial({ color: 0x2b3a2f }) : new T.MeshLambertMaterial({ vertexColors: true });
+    }
+    // map image on the ground on/off (only the material changes)
+    setMapOnGround(on) {
+      this.mapOnGround = !!on;
+      if (!this.ok || !this.groundMesh) return;
+      this.groundMesh.material.dispose();
+      this.groundMesh.material = this.groundMaterial();
+      if (this.grid) this.grid.visible = !(this.mapOnGround && this.groundTex);
+      this.render();
+    }
+    buildGround(ground, mapImage) {
+      for (const o of this.groundGroup.children.slice()) {
+        this.groundGroup.remove(o);
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) o.material.dispose();
+      }
+      if (this.groundTex) { this.groundTex.dispose(); this.groundTex = null; }
+      if (mapImage) this.groundTex = this.mapTexture(mapImage);
+      this.grid = null;
       if (ground) {
         const N = LD.GRID, step = LD.CELL_CM / 100;
-        const pos = new Float32Array(N * N * 3), col = new Float32Array(N * N * 3);
+        const pos = new Float32Array(N * N * 3), col = new Float32Array(N * N * 3), uv = new Float32Array(N * N * 2);
         let lo = Infinity, hi = -Infinity;
         for (const h of ground) { if (h < lo) lo = h; if (h > hi) hi = h; }
         const span = Math.max(1, hi - lo);
@@ -105,6 +138,8 @@
           pos[3 * k] = i * step; pos[3 * k + 1] = h / 100; pos[3 * k + 2] = -j * step;
           const t = (h - lo) / span;
           col[3 * k] = (70 + 120 * t) / 255; col[3 * k + 1] = (92 + 95 * t) / 255; col[3 * k + 2] = (60 + 70 * t) / 255;
+          // image pixel i covers x = i * 50 m .. (i + 1) * 50 m, like the top view
+          uv[2 * k] = (i * step) / W; uv[2 * k + 1] = (j * step) / W;
         }
         const idx = new Uint32Array((N - 1) * (N - 1) * 6);
         let n = 0;
@@ -115,17 +150,21 @@
         const g = new T.BufferGeometry();
         g.setAttribute('position', new T.BufferAttribute(pos, 3));
         g.setAttribute('color', new T.BufferAttribute(col, 3));
+        g.setAttribute('uv', new T.BufferAttribute(uv, 2));
         g.setIndex(new T.BufferAttribute(idx, 1));
         g.computeVertexNormals();
-        this.groundGroup.add(new T.Mesh(g, new T.MeshLambertMaterial({ vertexColors: true })));
+        this.groundMesh = new T.Mesh(g, this.groundMaterial());
+        this.groundGroup.add(this.groundMesh);
         this.orbit.ty = (lo + hi) / 200;
       } else {
+        // flat plane; its own uv runs 0..1 west->east and south->north, like the texture
         const g = new T.PlaneGeometry(W, W).rotateX(-Math.PI / 2);
-        const m = new T.Mesh(g, new T.MeshLambertMaterial({ color: 0x2b3a2f }));
-        m.position.set(W / 2, 0, -W / 2);
-        const grid = new T.GridHelper(W, 28, 0x6f7d72, 0x3f4b42);
-        grid.position.set(W / 2, 0.5, -W / 2);
-        this.groundGroup.add(m, grid);
+        this.groundMesh = new T.Mesh(g, this.groundMaterial());
+        this.groundMesh.position.set(W / 2, 0, -W / 2);
+        this.grid = new T.GridHelper(W, 28, 0x6f7d72, 0x3f4b42);
+        this.grid.position.set(W / 2, 0.5, -W / 2);
+        this.grid.visible = !(this.mapOnGround && this.groundTex);
+        this.groundGroup.add(this.groundMesh, this.grid);
         this.orbit.ty = 0;
       }
       // map edge
@@ -157,7 +196,7 @@
       if (!this.ok) return;
       const newMap = !this.d || this.d.map !== d.map;
       this.d = d; this.sel = sel;
-      if (d.ground !== this.groundFor) { this.buildGround(d.ground); this.groundFor = d.ground; }
+      if (d.ground !== this.groundFor || d.mapImage !== this.mapFor) { this.buildGround(d.ground, d.mapImage); this.groundFor = d.ground; this.mapFor = d.mapImage; }
       if (newMap) { this.eye = null; this.cb.onEyeMode && this.cb.onEyeMode(false); this.fitOrbit(); }
       this.rebuild();
     }

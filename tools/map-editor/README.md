@@ -31,6 +31,7 @@ state; switch between *Top view*, *Both* and *3D* at the top right.
 | Side, strength | Fields on the right; *Original* keeps the game's value |
 | Undo one item | **Back to original** or <kbd>Del</kbd> |
 | Top view | Wheel: zoom, drag on empty ground: pan, <kbd>F</kbd>: whole map |
+| Top view background | **Map image** / **Relief** / **Both** at the top right of the top view, with the opacity of the map image next to it |
 | 3D view | Left drag: orbit, right drag: pan, wheel: zoom |
 | VT eye height | Look from a walker's eye height at the selection; <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> to walk, drag to look; **Orbit view** goes back |
 
@@ -41,6 +42,27 @@ container rules, home bases A and B marked).
 On the left you set the variant's **name** and **license** (both required), an
 optional short **author** name and description, the **modes** it applies in,
 a different **time limit** and the **container home bases**.
+
+## Map image
+
+The top view shows the map's own overview image from your copy
+(`media/BumpData/mapNNrgb.tga`, the ground colours with roads, rivers and
+clearings) under the bases, together with the shaded relief of the ground
+height. Choose **Map image**, **Relief** or **Both**; the slider sets how strong
+the map image is. In the 3D view **Map image on ground** paints the same image
+onto the terrain.
+
+The image is read while the editor runs, like everything else from your copy.
+It is never saved, cached or put into a variant file. If your copy has no
+readable map image for a map, the editor shows the relief only.
+
+Placement: the image covers the whole 14 km map, one pixel per 50 m ground
+cell, west on the left and north at the top of the top view. I checked this on
+every map of the World disc that has ground data: only this placement makes the
+image follow the slopes of the ground (steep slopes are darker on every map),
+and the bases sit on the roads and clearings of the image. (In an ordinary image
+viewer the file looks upside down compared to the top view, because there
+north is at the bottom.)
 
 The 3D view is simplified: the ground comes from your copy's height data (a
 flat plane with a grid on maps without it); bases, buildings and start points

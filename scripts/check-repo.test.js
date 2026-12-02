@@ -29,6 +29,17 @@ test('repository check catches game data, binaries, paths and secrets', () => {
   assert.ok(check([f('e.md', 'a Forbidden-Word here')], [/forbidden-word/i]).length === 1);
 });
 
+test('Map Editor: game files and pictures of them never get in (map image, ground, start points, program, image)', () => {
+  const tga = Buffer.alloc(64); tga[2] = 2; // a TGA has no magic number - the file type alone must refuse it
+  const names = ['tools/map-editor/cache/map07rgb.tga', 'tools/map-editor/map07.gnd', 'tools/map-editor/rstart07.rst',
+    'tools/map-editor/default.xbe', 'tools/map-editor/game.iso', 'tools/map-editor/shots/own_map07_map.png', 'tools/map-editor/map07.bin'];
+  const found = check(names.map((p) => f(p, tga)));
+  for (const p of names) assert.ok(found.some((x) => x.startsWith(p + ':')), 'expected a finding for ' + p + '\n' + found.join('\n'));
+  // the pixels of a map image as text (a cache in a .json / .js) are caught as embedded blob
+  const pixels = Buffer.alloc(3000, 7).toString('base64');
+  assert.ok(check([f('tools/map-editor/js/app/cache.json', '{"map07":"' + pixels + '"}')]).some((x) => /embedded blob/.test(x)));
+});
+
 test('vendor files: only in tools/<tool>/vendor/<name>/, listed with their SHA-256, may be larger', () => {
   const crypto = require('crypto');
   const big = Buffer.from('const a = 1;\n'.repeat(32 * 1024) + '// local word here\n');

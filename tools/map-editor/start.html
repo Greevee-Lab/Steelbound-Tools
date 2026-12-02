@@ -92,10 +92,15 @@
       <p class="muted small">The editor reads only your own copy of the game, on your computer. It has no network access,
         uploads nothing and contains no game data. A variant file holds only your changes – never parts of the game.</p>
     </div>
-    <div id="view2dWrap" class="view" hidden><canvas id="view2d"></canvas><div class="hint" id="hint2d">Drag: move · Q/E: turn 15° (Shift: 1°) · Wheel: zoom · Right drag: pan · Del: back to original</div></div>
+    <div id="view2dWrap" class="view" hidden><canvas id="view2d"></canvas>
+      <div class="viewbar" id="bgBar" title="Background of the top view">
+        <div class="seg" id="bgSeg"><button data-bg="map" title="The map image of your copy">Map image</button><button data-bg="relief" title="Shaded ground height">Relief</button><button data-bg="both" title="The map image over the relief">Both</button></div>
+        <label class="inline range" title="Opacity of the map image"><input id="bgAlpha" type="range" min="0" max="100" step="5" value="70"> <span id="bgAlphaVal">70 %</span></label>
+      </div>
+      <div class="hint" id="hint2d">Drag: move · Q/E: turn 15° (Shift: 1°) · Wheel: zoom · Right drag: pan · Del: back to original</div></div>
     <div id="view3dWrap" class="view" hidden><canvas id="view3d"></canvas>
       <div class="hint" id="hint3d">Drag a base: move · Left drag: orbit · Right drag: pan · Wheel: zoom</div>
-      <div class="viewbar"><button id="btnEye" title="Look from a walker's eye height at the selection (W/A/S/D to walk, drag to look)">VT eye height</button><button id="btnOrbit" hidden>Orbit view</button></div>
+      <div class="viewbar"><label class="inline chip" id="mapGroundF" title="Paint the ground with the map image of your copy"><input type="checkbox" id="mapGround" checked> Map image on ground</label><button id="btnEye" title="Look from a walker's eye height at the selection (W/A/S/D to walk, drag to look)">VT eye height</button><button id="btnOrbit" hidden>Orbit view</button></div>
       <div class="note" id="no3d" hidden>The 3D preview needs WebGL, which this browser does not offer. The top view works without it.</div>
     </div>
   </section>

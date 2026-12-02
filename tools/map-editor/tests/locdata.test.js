@@ -135,3 +135,50 @@ test('the disc image reader is the Texture Studio one, kept identical', () => {
   const b = fs.readFileSync(path.join(__dirname, '../../texture-studio/js/core/xdvdfs.js'));
   assert.ok(a.equals(b), 'copy differs - update tools/map-editor/js/core/xdvdfs.js');
 });
+
+// ------------------------------------------------------------------ map image (mapNNrgb.tga)
+const px = (im, row, col) => Array.from(im.rgba.subarray((row * im.w + col) * 4, (row * im.w + col) * 4 + 4));
+
+test('map image: read north-up from both row orders and both bit depths', () => {
+  const n = LD.GRID;
+  for (const opts of [{}, { bpp: 24 }, { topFirst: true }, { bpp: 24, topFirst: true }]) {
+    const im = LD.parseTga(SG.tga(opts));
+    assert.ok(im, JSON.stringify(opts));
+    assert.equal(im.w, n); assert.equal(im.h, n);
+    // row 0 = north edge (largest z), column 0 = west edge
+    assert.deepEqual(px(im, 0, n - 1), SG.QUARTER_RGB[3].concat(255), 'north-east');
+    assert.deepEqual(px(im, 0, 0), SG.QUARTER_RGB[2].concat(255), 'north-west');
+    assert.deepEqual(px(im, n - 1, n - 1), SG.QUARTER_RGB[1].concat(255), 'south-east');
+    assert.deepEqual(px(im, n - 1, 0), SG.QUARTER_RGB[0].concat(255), 'south-west');
+  }
+  const small = LD.parseTga(SG.tga({ size: 4 }));
+  assert.equal(small.w, 4);
+});
+
+test('map image: anything but a plain true-colour file is refused (relief stays)', () => {
+  const good = SG.tga({ size: 8 });
+  const mod = (fn) => { const b = Buffer.from(good); fn(b); return b; };
+  assert.equal(LD.parseTga(null), null);
+  assert.equal(LD.parseTga(good.subarray(0, 17)), null, 'too short for a header');
+  assert.equal(LD.parseTga(good.subarray(0, 18 + 8 * 8 * 4 - 1)), null, 'pixels cut off');
+  assert.equal(LD.parseTga(mod((b) => { b[2] = 10; })), null, 'run-length packed');
+  assert.equal(LD.parseTga(mod((b) => { b[2] = 1; })), null, 'colour-mapped');
+  assert.equal(LD.parseTga(mod((b) => { b[1] = 1; })), null, 'with colour map');
+  assert.equal(LD.parseTga(mod((b) => { b[16] = 16; })), null, '16 bit');
+  assert.equal(LD.parseTga(mod((b) => { b[17] |= 0x10; })), null, 'right to left');
+  assert.equal(LD.parseTga(mod((b) => { b.writeUInt16LE(0, 12); })), null, 'no width');
+  assert.equal(LD.parseTga(mod((b) => { b.writeUInt16LE(LD.TGA_MAX_SIDE + 1, 14); })), null, 'too high');
+  assert.equal(LD.parseTga(mod((b) => { b[0] = 255; })), null, 'id field pushes the pixels past the end');
+  assert.ok(LD.parseTga(mod((b) => { b[0] = 0; })), 'unchanged file reads');
+});
+
+test('map image: loaded with the map at run time, any spelling, missing is fine', async () => {
+  const g = await openSynthetic();
+  const m0 = await LD.loadMap(g, 0), m1 = await LD.loadMap(g, 1), m2 = await LD.loadMap(g, 2);
+  assert.ok(m0.mapImage && m0.mapImage.w === LD.GRID);
+  assert.ok(m1.mapImage, 'MAP01RGB.tga');
+  assert.deepEqual(px(m1.mapImage, 0, LD.GRID - 1), SG.QUARTER_RGB[3].concat(255));
+  assert.equal(m2.mapImage, null);
+  const d = SC.display(m0, MV.emptyVariant(), 0);
+  assert.equal(d.mapImage, m0.mapImage);
+});

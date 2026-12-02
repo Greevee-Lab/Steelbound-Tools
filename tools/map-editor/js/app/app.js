@@ -10,7 +10,7 @@
   const ROT_STEP = 1500, ROT_FINE = 100; // hundredths of a degree
 
   const state = {
-    game: null, gameLabel: '', md: null, map: -1, mode: 0, view: 'split',
+    game: null, gameLabel: '', md: null, map: -1, mode: 0, view: 'split', bg: 'both', bgAlpha: 0.7,
     variant: newVariant(-1), sel: null, lastBody: null, fromFile: false, counts: [],
   };
 
@@ -56,6 +56,30 @@
     $('views').classList.toggle('split', view === 'split');
   }
 
+  // ------------------------------------------------------------------ background (map image / relief)
+  // Without a readable map image only the relief is offered; the choice stays for the next map.
+  function syncBackground() {
+    const haveImg = !!(state.md && state.md.mapImage);
+    const shown = haveImg ? state.bg : 'relief';
+    for (const b of document.querySelectorAll('#bgSeg button')) {
+      b.classList.toggle('active', b.dataset.bg === shown);
+      b.disabled = !haveImg && b.dataset.bg !== 'relief';
+    }
+    $('bgAlpha').disabled = shown === 'relief';
+    $('bgBar').title = haveImg ? 'Background of the top view' : 'Your copy has no readable map image for this map - the relief is shown';
+    $('mapGroundF').hidden = !haveImg;
+    v2.setBackground(state.bg, state.bgAlpha);
+  }
+  for (const b of document.querySelectorAll('#bgSeg button')) {
+    b.addEventListener('click', () => { state.bg = b.dataset.bg; syncBackground(); });
+  }
+  $('bgAlpha').addEventListener('input', () => {
+    state.bgAlpha = Number($('bgAlpha').value) / 100;
+    $('bgAlphaVal').textContent = $('bgAlpha').value + ' %';
+    syncBackground();
+  });
+  $('mapGround').addEventListener('change', () => v3.setMapOnGround($('mapGround').checked));
+
   // ------------------------------------------------------------------ game
   async function openGame(source, label) {
     try {
@@ -98,6 +122,7 @@
           $('mapSel').value = String(state.variant.map);
           state.md = await LD.loadMap(state.game, state.variant.map);
           state.map = state.variant.map;
+          syncBackground();
           update();
           return;
         }
@@ -110,6 +135,7 @@
       }
     }
     setView(state.view);
+    syncBackground();
     fillCtcSelects();
     syncForm();
     update();
@@ -457,5 +483,5 @@
   setView('split');
   update();
 
-  globalThis.SBME.app = { state, update, save, openVariantBytes, selectMap, openGame, v2, v3, EDITOR_VERSION, setView };
+  globalThis.SBME.app = { state, update, save, openVariantBytes, selectMap, openGame, v2, v3, EDITOR_VERSION, setView, syncBackground };
 })();
