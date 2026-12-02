@@ -65,7 +65,9 @@ input[type=checkbox] { accent-color: var(--accent); width: auto; }
 .list li .s { margin-left: auto; }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
 .dot.start { background: var(--ok); border-radius: 2px; transform: rotate(45deg); width: 8px; height: 8px; }
-
+.dot.building { background: #f0883c; border-radius: 1px; }
+.list li.missing .t { color: var(--muted); text-decoration: line-through; }
+.list li .reset { padding: 1px 7px; font-size: 0.85em; }
 #views { flex: 1; display: flex; min-width: 0; position: relative; }
 #views.split .view { flex: 1 1 50%; }
 .view { flex: 1; position: relative; min-width: 0; border-left: 1px solid var(--line); }

@@ -128,6 +128,65 @@ test('edit model: at most 16 bases change; body ignores the version number', () 
   assert.equal(SC.body(v), a);
 });
 
+test('edit model: single buildings - move, turn, reset, absolute against their base, version 2 only with them', async () => {
+  const g = await openSynthetic();
+  const md = await LD.loadMap(g, 0);
+  // made-up map 0: starts 0..9, base 0 at index 10 with its buildings at 11..15
+  const p12 = md.parts.find((p) => p.index === 12);
+  assert.equal(p12.type, 0x3ae);
+  const v = MV.emptyVariant();
+  Object.assign(v, { map: 0, name: 'Buildings', license: 'CC0-1.0' });
+  const sel = { kind: 'building', id: 12 };
+  assert.equal(SC.edit.move(v, md, sel, 400000.4, 410000.6), '');
+  assert.deepEqual(v.buildings, [{ index: 12, type: 942, set: MV.SET.POS, x_cm: 400000, z_cm: 410001, yaw_cdeg: 0 }]);
+  assert.equal(v.format_version, 2, 'version 2 with single buildings');
+  let d = SC.display(md, v, 0);
+  let it = SC.itemOf(d, sel);
+  assert.deepEqual([it.x, it.z, it.changed, it.ox], [400000, 410001, MV.SET.POS, p12.x]);
+  // the base moves its other buildings, the single one stays where it is
+  SC.moveBase(v, md, 0, 500000, 500000);
+  d = SC.display(md, v, 0);
+  it = SC.itemOf(d, sel);
+  assert.deepEqual([it.x, it.z], [400000, 410001]);
+  assert.equal(d.parts.filter((p) => p.index >= 11 && p.index <= 15 && p.moved && !p.changed).length, 4);
+  // turn: Q/E steps from the heading it has with its base; back to that heading clears the turn
+  const inh = SC.inheritedBuilding(v, md, 12);
+  assert.equal(SC.edit.yaw(v, md, sel), MV.radToCdeg(p12.yaw));
+  SC.edit.rotate(v, md, sel, 1500);
+  assert.equal(v.buildings[0].yaw_cdeg, (MV.radToCdeg(p12.yaw) + 1500) % 36000);
+  assert.equal(v.buildings[0].set, MV.SET.POS | MV.SET.YAW);
+  // moved back onto the place its base gives it: only the heading stays its own
+  SC.edit.move(v, md, sel, inh.x, inh.z);
+  assert.equal(v.buildings[0].set, MV.SET.YAW);
+  d = SC.display(md, v, 0);
+  it = SC.itemOf(d, sel);
+  assert.deepEqual([it.x, it.z, it.yaw], [inh.x, inh.z, MV.cdegToRad(v.buildings[0].yaw_cdeg)], 'position from the base, heading its own');
+  SC.edit.rotate(v, md, sel, -1500);
+  assert.equal(v.buildings.length, 0, 'no change left: entry removed');
+  assert.equal(v.format_version, 1, 'version 1 again without single buildings');
+  // reset, file round trip
+  SC.edit.move(v, md, { kind: 'building', id: 15 }, 123456, 234567);
+  SC.edit.rotate(v, md, { kind: 'building', id: 11 }, 100);
+  const c = MV.checksum(v);
+  const r = MV.check(new Uint8Array(Buffer.from(c.text)));
+  assert.ok(r.ok && r.hash64 === c.hash64 && c.text.includes('"format_version": 2,'), r.error);
+  assert.deepEqual(r.variant.buildings.map((e) => [e.index, e.type]), [[11, 940], [15, 940]]);
+  assert.equal(SC.edit.revert(v, { kind: 'building', id: 15 }), '');
+  assert.equal(SC.revertBuilding(v, 11), '');
+  assert.deepEqual([v.buildings.length, v.format_version], [0, 1]);
+  // limits and refusals
+  assert.match(SC.moveBuilding(v, md, 3, 1, 1), /no building #3/, 'a start placeholder is no building');
+  v.buildings = Array.from({ length: 64 }, (_, i) => ({ index: 1000 + i, type: 940, set: MV.SET.YAW, x_cm: 0, z_cm: 0, yaw_cdeg: 1 }));
+  assert.match(SC.moveBuilding(v, md, 12, 1, 1), /at most 64/);
+  // an entry whose index holds another type in this copy is shown as missing and changes nothing
+  v.bases = [];
+  v.buildings = [{ index: 12, type: 940, set: MV.SET.POS, x_cm: 1, z_cm: 1, yaw_cdeg: 0 }];
+  d = SC.display(md, v, 0);
+  assert.deepEqual(d.buildingsMissing, [12]);
+  assert.equal(SC.itemOf(d, sel).x, md.parts.find((p) => p.index === 12).x);
+  assert.equal(SC.itemOf(d, sel).changed, 0);
+});
+
 test('the disc image reader is the Texture Studio one, kept identical', () => {
   const fs = require('node:fs');
   const path = require('node:path');

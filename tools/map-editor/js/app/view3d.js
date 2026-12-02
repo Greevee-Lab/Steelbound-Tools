@@ -3,8 +3,8 @@
 // copy's height data (a flat plane with a grid without it), optionally painted
 // with the map image of your copy, bases and their
 // buildings as simple shapes, start points and container home bases as
-// markers. Free orbit camera and a walker's eye height; bases and start points
-// can be picked and dragged, in sync with the top view.
+// markers. Free orbit camera and a walker's eye height; bases, buildings and
+// start points can be picked and dragged, in sync with the top view.
 //
 // Axes: three.js x = map x, y = height, z = -(map z), so north (+z on the map)
 // is "forward" for a camera in the south; all in metres.
@@ -208,11 +208,19 @@
       const d = this.d;
       const selColor = 0xe0bd63;
       for (const p of d.parts) {
-        const m = new T.Mesh(this.geo.box, this.mat(p.moved ? 0xd9c27a : 0xb8bec6));
+        const m = new T.Mesh(this.geo.box, this.mat(p.changed ? 0xf0883c : p.moved ? 0xd9c27a : 0xb8bec6));
         m.scale.set(p.size[0], p.size[1], p.size[2]);
         m.position.set(p.x / 100, this.groundY(p.x, p.z) + p.size[1] / 2, -p.z / 100);
         m.rotation.y = -p.yaw;
+        m.userData.sel = { kind: 'building', id: p.id };
         g.add(m);
+        this.pick.push(m);
+        if (this.sel && this.sel.kind === 'building' && this.sel.id === p.id) {
+          const ring = new T.Mesh(this.geo.ring, this.mat(selColor, { emissive: 0x6b5520 }));
+          ring.position.set(p.x / 100, this.groundY(p.x, p.z) + 1, -p.z / 100);
+          ring.scale.setScalar(Math.max(p.size[0], p.size[2]) / 50);
+          g.add(ring);
+        }
       }
       const H = SC.SHAPES.base.h;
       for (const b of d.bases) {
@@ -340,16 +348,20 @@
       this.render();
     }
     focus(xcm, zcm) { if (!this.eye) { this.autoOrbit = false; this.orbit.tx = xcm / 100; this.orbit.tz = -zcm / 100; this.render(); } }
+    // display item of a selection {kind: 'base'|'start'|'building', id}
+    item(sel) {
+      const list = sel.kind === 'base' ? this.d.bases : sel.kind === 'building' ? this.d.parts : this.d.starts;
+      return list.find((x) => x.id === sel.id) || null;
+    }
     // screen position of an item (tests)
     screenOf(kind, id) {
-      const list = kind === 'base' ? this.d.bases : this.d.starts;
-      const o = list.find((x) => x.id === id);
+      const o = this.item({ kind, id });
       if (!o) return null;
       this.placeCamera();
       this.scaleMarkers();
       this.cam.updateMatrixWorld();
       const k = this.markerScale();
-      const y = kind === 'base' ? this.groundY(o.x, o.z) + k * SC.SHAPES.base.h / 2 : this.groundY(o.x, o.z) + 6 * k;
+      const y = kind === 'base' ? this.groundY(o.x, o.z) + k * SC.SHAPES.base.h / 2 : kind === 'building' ? this.groundY(o.x, o.z) + o.size[1] / 2 : this.groundY(o.x, o.z) + 6 * k;
       const v = new T.Vector3(o.x / 100, y, -o.z / 100).project(this.cam);
       return { x: (v.x + 1) / 2 * this.w, y: (1 - v.y) / 2 * this.h };
     }
@@ -369,8 +381,7 @@
         if (hit) {
           const sel = hit.object.userData.sel;
           this.cb.onSelect(sel);
-          const list = sel.kind === 'base' ? this.d.bases : this.d.starts;
-          const o = list.find((x) => x.id === sel.id);
+          const o = this.item(sel);
           const plane = new T.Plane(new T.Vector3(0, 1, 0), -this.groundY(o.x, o.z));
           const at = new T.Vector3();
           this.ray.ray.intersectPlane(plane, at);

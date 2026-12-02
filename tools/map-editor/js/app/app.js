@@ -143,7 +143,7 @@
 
   function hasChanges() {
     const v = state.variant;
-    return v.bases.length > 0 || v.starts.length > 0 || !!v.ctc_home || !!v.time_limit_s;
+    return v.bases.length > 0 || v.starts.length > 0 || v.buildings.length > 0 || !!v.ctc_home || !!v.time_limit_s;
   }
 
   function readerFromFile(file) {
@@ -258,13 +258,18 @@
   fillStrength();
   const SIDE_NAME = (s) => (s === 0 ? 'side 0' : s === 1 ? 'side 1' : 'neutral');
 
+  const buildingName = (index, type) => 'Building #' + index + ' (' + type + ')';
+  const SINGLE_NOTE = 'A building you moved or turned on its own keeps its own place and heading when its base moves.';
+
   function updateSelPanel(d) {
     const sel = state.sel;
-    const item = sel ? (sel.kind === 'base' ? d.bases : d.allStarts).find((x) => x.id === sel.id) : null;
+    const item = SC.itemOf(d, sel);
     $('selBody').hidden = !item;
     if (!item) { $('selTitle').textContent = 'Nothing selected'; return; }
-    const isBase = sel.kind === 'base';
-    $('selTitle').textContent = (isBase ? 'Base ' : 'Start point ') + sel.id + (item.changed ? ' (changed)' : '');
+    const isBase = sel.kind === 'base', isBuilding = sel.kind === 'building';
+    $('selTitle').textContent = (isBase ? 'Base ' + sel.id : isBuilding ? buildingName(item.index, item.type) : 'Start point ' + sel.id) + (item.changed ? ' (changed)' : '');
+    $('pRevert').textContent = isBuilding ? 'Reset' : 'Back to original';
+    $('pRevert').title = isBuilding ? 'Remove the change of this building: it moves and turns with its base again' : 'Undo every change of this item';
     const act = document.activeElement;
     const setNum = (id, v) => { if (act !== $(id)) $(id).value = String(v); };
     setNum('pX', Math.round(item.x / 100));
@@ -279,7 +284,10 @@
       $('pSide').value = e && (e.set & MV.SET.SIDE) ? String(e.side) : 'orig';
       $('pStr').options[0].textContent = 'Original (' + (item.origStrength === 999 ? 'invulnerable' : item.origStrength) + ')';
       $('pStr').value = e && (e.set & MV.SET.STRENGTH) ? String(e.strength) : 'orig';
-      $('pInfo').textContent = 'Buildings within ' + MV.PART_RADIUS_CM / 100 + ' m of the base move and turn with it.';
+      $('pInfo').textContent = 'Buildings within ' + MV.PART_RADIUS_CM / 100 + ' m of the base move and turn with it. ' + SINGLE_NOTE;
+    } else if (isBuilding) {
+      const what = [(item.changed & MV.SET.POS) ? 'position' : '', (item.changed & MV.SET.YAW) ? 'heading' : ''].filter(Boolean).join(' and ');
+      $('pInfo').textContent = (item.changed ? 'Changed on its own (' + what + '). ' : 'Moves and turns with its base until you move or turn it here. ') + SINGLE_NOTE;
     } else {
       $('pInfo').textContent = state.md.ground ? 'The height follows the ground of your copy.' : 'Without ground data the original height stays.';
     }
@@ -299,8 +307,7 @@
   $('pStr').addEventListener('change', () => selEdit(() => SC.setBaseStrength(state.variant, state.md, state.sel.id, $('pStr').value === 'orig' ? null : Number($('pStr').value))));
   $('pRevert').addEventListener('click', () => selEdit(() => SC.edit.revert(state.variant, state.sel)));
   function curItem() {
-    const d = SC.display(state.md, state.variant, state.mode);
-    return (state.sel.kind === 'base' ? d.bases : d.allStarts).find((x) => x.id === state.sel.id);
+    return SC.itemOf(SC.display(state.md, state.variant, state.mode), state.sel);
   }
 
   // keyboard (not while typing)
@@ -341,17 +348,35 @@
       sl.appendChild(li);
     }
     $('nStarts').textContent = state.md.starts ? (state.mode === 1 ? '' : '(shown in Battle Royal)') : '(no start file)';
+    // single buildings: the changed ones (others are picked in the views), each with Reset
+    const gl = $('buildingList');
+    gl.textContent = '';
+    const v = state.variant;
+    for (const e of v.buildings.slice().sort((a, b) => a.index - b.index)) {
+      const missing = d.buildingsMissing.indexOf(e.index) >= 0;
+      const li = document.createElement('li');
+      li.dataset.kind = 'building'; li.dataset.id = String(e.index);
+      li.className = (state.sel && state.sel.kind === 'building' && state.sel.id === e.index ? 'sel ' : '') + (missing ? 'missing' : 'changed');
+      li.innerHTML = '<span class="dot building"></span><span class="t"></span><span class="s muted small"></span><button class="reset">Reset</button>';
+      li.querySelector('.t').textContent = buildingName(e.index, e.type);
+      li.querySelector('.s').textContent = missing ? 'missing' : '';
+      li.querySelector('.reset').title = 'Remove the change of building #' + e.index + ': it moves and turns with its base again';
+      gl.appendChild(li);
+    }
+    $('nBuildings').textContent = '(' + v.buildings.length + ' of ' + MV.MAX_BUILDINGS + ' changes)';
+    $('buildingHint').hidden = v.buildings.length > 0;
   }
-  for (const id of ['baseList', 'startList']) {
+  for (const id of ['baseList', 'startList', 'buildingList']) {
     $(id).addEventListener('click', (e) => {
       const li = e.target.closest('li');
       if (!li) return;
       const sel = { kind: li.dataset.kind, id: Number(li.dataset.id) };
+      if (e.target.closest('.reset')) { SC.revertBuilding(state.variant, sel.id); update(); return; }
       if (sel.kind === 'start' && state.mode !== 1) { state.mode = 1; $('modeSel').value = '1'; }
+      const it = SC.itemOf(SC.display(state.md, state.variant, state.mode), sel);
+      if (!it) { toast('No building of that type at this place in your copy; the game skips this change.', true); return; }
       state.sel = sel;
-      const d = SC.display(state.md, state.variant, state.mode);
-      const it = (sel.kind === 'base' ? d.bases : d.allStarts).find((x) => x.id === sel.id);
-      if (it) { v2.focus(it.x, it.z); v3.focus(it.x, it.z); }
+      v2.focus(it.x, it.z); v3.focus(it.x, it.z);
       update();
     });
   }
@@ -363,6 +388,7 @@
     const notes = [];
     if (d.missing.length) notes.push('Not on this map (the game skips them): base ' + d.missing.join(', ') + '.');
     if (d.startsMissing) notes.push('This map has no Battle Royal start file; start point changes are skipped.');
+    if (d.buildingsMissing.length) notes.push('No building of that type at this place in your copy (the game skips them): building #' + d.buildingsMissing.join(', #') + '.');
     let text = null;
     if (!v.name.trim() || !v.license) {
       box.className = 'small warn';
@@ -373,7 +399,8 @@
         const c = MV.checksum(v);
         text = c.text;
         box.className = 'small ok';
-        box.textContent = 'OK – checksum ' + c.hash64 + ' · ' + v.bases.length + ' bases, ' + v.starts.length + ' start points' +
+        box.textContent = 'OK – checksum ' + c.hash64 + ' · format version ' + v.format_version + ' · ' + v.bases.length + ' bases, ' + v.starts.length + ' start points' +
+          (v.buildings.length ? ', ' + v.buildings.length + ' buildings' : '') +
           (v.ctc_home ? ', container homes' : '') + (v.time_limit_s ? ', time limit' : '') + '.';
         $('btnSave').disabled = false;
       } catch (e) {
@@ -436,6 +463,7 @@
     const r = MV.check(bytes);
     if (!r.ok) { toast(name + ': not a valid map variant – ' + r.error, true); return false; }
     state.variant = r.variant;
+    SC.syncVersion(state.variant); // the editor writes version 2 only with single buildings
     state.lastBody = SC.body(r.variant);
     state.fromFile = true;
     state.sel = null;
@@ -448,9 +476,10 @@
 
   // ------------------------------------------------------------------ update
   function update() {
-    if (!state.md) { updateCheck({ missing: [], startsMissing: false }); return; }
+    SC.syncVersion(state.variant); // version 2 exactly when there are single buildings
+    if (!state.md) { updateCheck({ missing: [], startsMissing: false, buildingsMissing: [] }); return; }
     const d = SC.display(state.md, state.variant, state.mode);
-    if (state.sel && !(state.sel.kind === 'base' ? d.bases : d.allStarts).some((x) => x.id === state.sel.id)) state.sel = null;
+    if (state.sel && !SC.itemOf(d, state.sel)) state.sel = null;
     v2.set(d, state.sel);
     v3.set(d, state.sel);
     renderLists(d);
@@ -461,7 +490,7 @@
   $('btnEye').addEventListener('click', () => {
     if (!state.md) return;
     const d = SC.display(state.md, state.variant, state.mode);
-    const it = state.sel ? (state.sel.kind === 'base' ? d.bases : d.allStarts).find((x) => x.id === state.sel.id) : null;
+    const it = SC.itemOf(d, state.sel);
     const at = it || d.bases[0] || { x: 700000, z: 700000, yaw: 0 };
     // stand a little behind the selection, looking at it
     const back = it && state.sel.kind === 'base' ? 15000 : 3000;

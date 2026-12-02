@@ -21,16 +21,23 @@
   const findBase = (v, id) => v.bases.find((e) => e.id === id) || null;
   const findStart = (v, id) => v.starts.find((e) => e.id === id) || null;
 
+  const findBuilding = (v, index) => (v.buildings || []).find((e) => e.index === index) || null;
+  const sceneObjects = (md) => md.bases.concat(md.parts).map((o) => ({ kind: o.kind, index: o.index, baseId: o.baseId, type: o.type, x: o.x, z: o.z, yaw: o.yaw, side: o.side, strength: o.strength, src: o }));
+
   // Display state for one map and one rule mode (0 conquest, 1 battle royal, 2 capture the container)
   function display(md, v, mode) {
-    const objs = md.bases.concat(md.parts).map((o) => ({ kind: o.kind, baseId: o.baseId, type: o.type, x: o.x, z: o.z, yaw: o.yaw, side: o.side, strength: o.strength, src: o }));
+    const objs = sceneObjects(md);
     const applies = v.map === md.map;
-    const moved = applies ? MV.applyToObjects(v, objs) : objs;
+    const st = {};
+    const moved = applies ? MV.applyToObjects(v, objs, st) : objs;
     const ctcSide = (id) => (md.ctc && id < md.ctc.sides.length ? md.ctc.sides[id] : null);
     const bases = [], parts = [];
     for (const o of moved) {
       if (o.kind === 'part') {
-        parts.push({ type: o.type, x: o.x, z: o.z, yaw: o.yaw, moved: !!o.moved, size: SHAPES.part[o.type] || SHAPES.partDefault });
+        parts.push({
+          id: o.index, index: o.index, type: o.type, x: o.x, z: o.z, yaw: o.yaw, moved: !!o.moved, changed: o.single || 0,
+          ox: o.src.x, oz: o.src.z, size: SHAPES.part[o.type] || SHAPES.partDefault,
+        });
         continue;
       }
       const e = applies ? findBase(v, o.baseId) : null;
@@ -59,8 +66,15 @@
     return {
       map: md.map, mode, applies, applyInMode: applies && !!(v.modes & MODE_BIT[mode]),
       bases, parts, starts: mode === 1 ? starts : [], allStarts: starts, ctcHome: mode === 2 ? home : null, origHome: orighome,
-      ground: md.ground, mapImage: md.mapImage || null, missing, startsMissing,
+      ground: md.ground, mapImage: md.mapImage || null, missing, startsMissing, buildingsMissing: applies ? st.missing : [],
     };
+  }
+
+  // The display item of a selection {kind: 'base'|'start'|'building', id}
+  function itemOf(d, sel) {
+    if (!sel) return null;
+    const list = sel.kind === 'base' ? d.bases : sel.kind === 'building' ? d.parts : d.allStarts;
+    return list.find((x) => x.id === sel.id) || null;
   }
 
   function entry(list, id, make) {
@@ -68,9 +82,17 @@
     if (!e) { e = make(); list.push(e); }
     return e;
   }
+  // The editor writes format version 2 exactly when the variant has single buildings, else 1
+  // (files without buildings keep their checksum).
+  function syncVersion(v) {
+    if (!v.buildings) v.buildings = [];
+    v.format_version = v.buildings.length ? 2 : MV.FORMAT_VERSION_BASE;
+  }
   function prune(v) {
     v.bases = v.bases.filter((e) => e.set);
     v.starts = v.starts.filter((e) => e.set & (SET.POS | SET.YAW));
+    v.buildings = (v.buildings || []).filter((e) => e.set & (SET.POS | SET.YAW));
+    syncVersion(v);
   }
   const norm = (c) => { c = Math.round(c) % 36000; if (c < 0) c += 36000; return c; };
   const clampCm = (c) => Math.min(MV.XZ_MAX, Math.max(MV.XZ_MIN, Math.round(c)));
@@ -162,13 +184,65 @@
   function rotateStart(v, md, id, delta) { return setStartYaw(v, md, id, startYawCdeg(v, md, id) + delta); }
   function revertStart(v, id) { v.starts = v.starts.filter((e) => e.id !== id); return ''; }
 
-  // Generic by selection {kind: 'base'|'start', id}
+  // Single buildings (format version 2), by their index in the map's object table. A building moves and turns
+  // with its base until it gets its own position or heading; that one is absolute (the base no longer carries it).
+  const tooManyBuildings = 'A variant can change at most ' + MV.MAX_BUILDINGS + ' single buildings.';
+  const noBuilding = (index) => 'This map has no building #' + index + '.';
+  // where a building stands without its own entry (with the variant's base changes)
+  function inheritedBuilding(v, md, index) {
+    const objs = sceneObjects(md);
+    const out = v.map === md.map ? MV.applyToObjects(Object.assign({}, v, { buildings: [] }), objs) : objs;
+    return out.find((o) => o.kind === 'part' && o.index === index) || null;
+  }
+  function buildingEntry(v, part) {
+    if (!v.buildings) v.buildings = [];
+    let e = findBuilding(v, part.index);
+    if (!e) {
+      if (v.buildings.length >= MV.MAX_BUILDINGS) return null;
+      e = { index: part.index, type: part.type, set: 0, x_cm: 0, z_cm: 0, yaw_cdeg: 0 };
+      v.buildings.push(e);
+    }
+    e.type = part.type; // the type at this index in your copy
+    return e;
+  }
+  function moveBuilding(v, md, index, x, z) {
+    const part = md.parts.find((o) => o.index === index);
+    if (!part) return noBuilding(index);
+    const e = buildingEntry(v, part);
+    if (!e) return tooManyBuildings;
+    const inh = inheritedBuilding(v, md, index);
+    e.x_cm = clampCm(x); e.z_cm = clampCm(z);
+    if (e.x_cm === Math.round(inh.x) && e.z_cm === Math.round(inh.z)) e.set &= ~SET.POS; else e.set |= SET.POS;
+    prune(v);
+    return '';
+  }
+  function buildingYawCdeg(v, md, index) {
+    const e = findBuilding(v, index);
+    if (e && (e.set & SET.YAW)) return e.yaw_cdeg;
+    const inh = inheritedBuilding(v, md, index);
+    return inh ? MV.radToCdeg(inh.yaw) : 0;
+  }
+  function setBuildingYaw(v, md, index, cdeg) {
+    const part = md.parts.find((o) => o.index === index);
+    if (!part) return noBuilding(index);
+    const e = buildingEntry(v, part);
+    if (!e) return tooManyBuildings;
+    e.yaw_cdeg = norm(cdeg);
+    if (e.yaw_cdeg === MV.radToCdeg(inheritedBuilding(v, md, index).yaw)) e.set &= ~SET.YAW; else e.set |= SET.YAW;
+    prune(v);
+    return '';
+  }
+  function rotateBuilding(v, md, index, delta) { return setBuildingYaw(v, md, index, buildingYawCdeg(v, md, index) + delta); }
+  function revertBuilding(v, index) { v.buildings = (v.buildings || []).filter((e) => e.index !== index); syncVersion(v); return ''; }
+
+  // Generic by selection {kind: 'base'|'start'|'building', id}
+  const pick = (sel, base, start, building) => (sel.kind === 'base' ? base : sel.kind === 'building' ? building : start);
   const edit = {
-    move: (v, md, sel, x, z) => (sel.kind === 'base' ? moveBase : moveStart)(v, md, sel.id, x, z),
-    rotate: (v, md, sel, d) => (sel.kind === 'base' ? rotateBase : rotateStart)(v, md, sel.id, d),
-    setYaw: (v, md, sel, c) => (sel.kind === 'base' ? setBaseYaw : setStartYaw)(v, md, sel.id, c),
-    yaw: (v, md, sel) => (sel.kind === 'base' ? baseYawCdeg : startYawCdeg)(v, md, sel.id),
-    revert: (v, sel) => (sel.kind === 'base' ? revertBase : revertStart)(v, sel.id),
+    move: (v, md, sel, x, z) => pick(sel, moveBase, moveStart, moveBuilding)(v, md, sel.id, x, z),
+    rotate: (v, md, sel, d) => pick(sel, rotateBase, rotateStart, rotateBuilding)(v, md, sel.id, d),
+    setYaw: (v, md, sel, c) => pick(sel, setBaseYaw, setStartYaw, setBuildingYaw)(v, md, sel.id, c),
+    yaw: (v, md, sel) => pick(sel, baseYawCdeg, startYawCdeg, buildingYawCdeg)(v, md, sel.id),
+    revert: (v, sel) => pick(sel, revertBase, revertStart, revertBuilding)(v, sel.id),
   };
 
   // Text of the variant without its version number (to see whether anything changed since the last save)
@@ -177,8 +251,9 @@
   }
 
   const api = {
-    SHAPES, MODE_BIT, display, moveBase, setBaseYaw, rotateBase, baseYawCdeg, setBaseSide, setBaseStrength, revertBase,
-    moveStart, setStartYaw, rotateStart, startYawCdeg, revertStart, edit, body,
+    SHAPES, MODE_BIT, display, itemOf, syncVersion, moveBase, setBaseYaw, rotateBase, baseYawCdeg, setBaseSide, setBaseStrength, revertBase,
+    moveStart, setStartYaw, rotateStart, startYawCdeg, revertStart,
+    moveBuilding, setBuildingYaw, rotateBuilding, buildingYawCdeg, revertBuilding, inheritedBuilding, edit, body,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else { globalThis.SBME = globalThis.SBME || {}; globalThis.SBME.scene = api; }

@@ -195,6 +195,15 @@ async function main() {
         const p = await ev('JSON.stringify(SBME.app.v2.screenOf("base", ' + id + '))').then(JSON.parse);
         await dragOn('view2d', p, { x: p.x + 40, y: p.y - 25 });
         await key('e'); await key('e');
+        // and one single building near that base: zoom in, drag it, turn it
+        const bi = await ev('(() => { const d = SBME.app.v2.d, b = d.bases.find((x) => x.id === ' + id + '); let best = null, bd = Infinity; for (const p of d.parts) { const q = (p.x - b.x) ** 2 + (p.z - b.z) ** 2; if (q > 9000000 && q < bd) { bd = q; best = p; } } if (!best) return -1; SBME.app.v2.scale = 1.2; SBME.app.v2.focus(best.x, best.z); return best.index; })()');
+        if (bi >= 0) {
+          await sleep(300);
+          const pp = await ev('JSON.stringify(SBME.app.v2.screenOf("building", ' + bi + '))').then(JSON.parse);
+          await dragOn('view2d', pp, { x: pp.x + 50, y: pp.y - 30 });
+          await key('e');
+          await shot('own_building.png');
+        }
         await check('fTimeOn');
         await setValue('fTime', '5');
         await setValue('fName', 'Own copy test', 'input');
@@ -204,7 +213,9 @@ async function main() {
         const r = MV.check(new Uint8Array(fs.readFileSync(f)));
         fs.copyFileSync(f, path.join(OUT, 'own_variant.sbmv.json'));
         await shot('own_edit.png');
-        step('own copy: edited and saved a variant', r.ok && r.variant.bases.length === 1 && r.variant.time_limit_s === 300, { hash64: r.hash64, base: r.ok && r.variant.bases[0] });
+        step('own copy: edited and saved a variant', r.ok && r.variant.bases.length === 1 && r.variant.time_limit_s === 300 &&
+          (bi < 0 || (r.variant.buildings.length === 1 && r.variant.buildings[0].index === bi && r.variant.format_version === 2)),
+        { hash64: r.hash64, base: r.ok && r.variant.bases[0], building: r.ok && r.variant.buildings[0] });
       }
       return;
     }
@@ -355,6 +366,82 @@ async function main() {
     await setFiles('#varInput', [path.join(OUT, 'broken.sbmv.json')]);
     await until('/reserved/.test(document.getElementById("toast").textContent)', 'refusal of a broken variant');
     step('a variant with a reserved key is refused (same rule as the game)', true);
+
+    // ---- single buildings (format version 2): pick, drag, turn, base carries the others, 3D, reset, save, open again
+    const clickOn = async (id, p) => { const a = await canvasAt(id, p); await mouse('mouseMoved', a, 'none'); await mouse('mousePressed', a); await mouse('mouseReleased', a); await sleep(150); };
+    const part = (idx) => ev('JSON.stringify(SBME.app.v2.d.parts.find((p) => p.index === ' + idx + '))').then(JSON.parse);
+    await ev('document.getElementById("btnNew").click()');
+    await setValue('modeSel', '0');
+    const md0 = await ev('JSON.stringify({ base: SBME.app.state.md.bases.find((b) => b.baseId === 0), p12: SBME.app.state.md.parts.find((p) => p.index === 12) })').then(JSON.parse);
+    await ev('(() => { const v = SBME.app.v2; v.scale = 1.2; v.focus(' + md0.base.x + ', ' + md0.base.z + '); })()');
+    await sleep(200);
+    const pb = await ev('JSON.stringify(SBME.app.v2.screenOf("building", 12))').then(JSON.parse);
+    await clickOn('view2d', pb);
+    const picked = await ev('JSON.stringify({ sel: SBME.app.state.sel, title: document.getElementById("selTitle").textContent, revert: document.getElementById("pRevert").textContent, side: document.getElementById("pSideF").hidden })').then(JSON.parse);
+    step('top view zoomed in: a click picks a single building, panel shows "Building #12 (942)" with Reset',
+      picked.sel && picked.sel.kind === 'building' && picked.sel.id === 12 && picked.title === 'Building #12 (942)' && picked.revert === 'Reset' && picked.side, picked);
+    await dragOn('view2d', pb, { x: pb.x + 60, y: pb.y - 40 });
+    v = await variant();
+    const g12 = v.buildings.find((e) => e.index === 12);
+    const others = await ev('SBME.app.v2.d.parts.filter((p) => p.moved).length');
+    step('drag a building: only this building moves (own entry, format version 2), its base stays',
+      !!g12 && g12.type === 942 && g12.set === MV.SET.POS && Math.abs(g12.x_cm - (md0.p12.x + 5000)) <= 300 && Math.abs(g12.z_cm - (md0.p12.z + 3333)) <= 300 &&
+      v.format_version === 2 && v.bases.length === 0 && others === 1, { entry: g12, version: v.format_version, moved: others });
+    await key('e');
+    v = await variant();
+    const g12b = v.buildings.find((e) => e.index === 12);
+    step('E turns the selected building by 15 degrees (same keys as for bases)', g12b.set === (MV.SET.POS | MV.SET.YAW) && g12b.yaw_cdeg === (MV.radToCdeg(md0.p12.yaw) + 1500) % 36000, { yaw: g12b.yaw_cdeg });
+    const at12 = await part(12);
+    const pBase = await ev('JSON.stringify(SBME.app.v2.screenOf("base", 0))').then(JSON.parse);
+    await dragOn('view2d', pBase, { x: pBase.x + 80, y: pBase.y });
+    v = await variant();
+    const after12 = await part(12), after11 = await part(11);
+    const info = await ev('(() => { SBME.app.state.sel = { kind: "building", id: 12 }; SBME.app.update(); return document.getElementById("pInfo").textContent; })()');
+    step('dragging the base moves its other buildings, the single building keeps its own place (note in the panel)',
+      v.bases.length === 1 && v.bases[0].id === 0 && after12.x === at12.x && after12.z === at12.z && after11.moved && !after11.changed && /keeps its own place/.test(info),
+      { b12: [after12.x, after12.z], b11moved: after11.moved, info });
+    await shot('shot_building_top.png');
+    // 3D: same positions; pick and drag another building there
+    // every building mesh of the 3D view stands where the top view draws that building
+    const same3d = await ev('(() => { const ms = SBME.app.v3.pick.filter((m) => m.userData.sel.kind === "building"), ps = SBME.app.v2.d.parts; return ms.length === ps.length && ms.every((m) => { const p = ps.find((x) => x.index === m.userData.sel.id); return Math.abs(m.position.x - p.x / 100) < 1e-6 && Math.abs(m.position.z + p.z / 100) < 1e-6 && Math.abs(m.rotation.y + p.yaw) < 1e-6; }); })()');
+    await ev('(() => { const v3 = SBME.app.v3, p = SBME.app.v2.d.parts.find((x) => x.index === 11); v3.orbitAt(p.x, p.z); v3.orbit.dist = 320; v3.orbit.phi = 1.1; v3.render(); })()');
+    await sleep(300);
+    const q11 = await ev('JSON.stringify(SBME.app.v3.screenOf("building", 11))').then(JSON.parse);
+    await dragOn('view3d', q11, { x: q11.x + 50, y: q11.y + 20 });
+    v = await variant();
+    const g11 = v.buildings.find((e) => e.index === 11);
+    const sel3 = await ev('JSON.stringify(SBME.app.state.sel)').then(JSON.parse);
+    step('3D view: same building positions as the top view; pick and drag a building there',
+      same3d && !!g11 && g11.set === MV.SET.POS && sel3.kind === 'building' && sel3.id === 11, { entry: g11, sel: sel3, same3d });
+    await shot('shot_building_3d.png');
+    const listed = await ev('JSON.stringify(Array.from(document.querySelectorAll("#buildingList li .t")).map((e) => e.textContent))').then(JSON.parse);
+    await ev('document.querySelector(\'#buildingList li[data-id="11"] .reset\').click()');
+    v = await variant();
+    step('list shows "Building #index (type)" for each change; Reset removes one', JSON.stringify(listed) === '["Building #11 (940)","Building #12 (942)"]' && v.buildings.length === 1 && v.buildings[0].index === 12, { listed, left: v.buildings.map((e) => e.index) });
+    await setValue('fName', 'Synthetic buildings', 'input');
+    await ev('document.getElementById("btnSave").click()');
+    const fb = await waitDownload(/\.sbmv\.json$/);
+    const tb = fs.readFileSync(fb, 'utf8');
+    const rb = MV.check(new Uint8Array(Buffer.from(tb)));
+    const e12 = rb.ok && rb.variant.buildings[0];
+    step('save: format version 2, buildings in the canonical form, valid for the game rules',
+      rb.ok && rb.text === tb && tb.includes('"format_version": 2,') && tb.includes(',\n  "buildings": [\n    { "index": 12, "type": 942, "pos": [' + (e12.x_cm / 100) + ', ' + (e12.z_cm / 100) + '], "yaw": ') && rb.variant.buildings.length === 1,
+      { hash64: rb.hash64, entry: e12, error: rb.error });
+    fs.copyFileSync(fb, path.join(OUT, 'buildings.sbmv.json'));
+    await ev('document.getElementById("btnNew").click()');
+    const emptied = await ev('JSON.stringify([SBME.app.state.variant.buildings.length, SBME.app.state.variant.format_version])');
+    await setFiles('#varInput', [fb]);
+    await until('SBME.app.state.fromFile && SBME.app.state.variant.buildings.length === 1', 'variant with buildings opened');
+    const back = await variant();
+    const re12 = await part(12);
+    const checkText = await ev('document.getElementById("check").textContent');
+    step('open it again: the single building is back in the same place and heading, same checksum',
+      emptied === '[0,1]' && JSON.stringify(back.buildings) === JSON.stringify(rb.variant.buildings) && re12.x === e12.x_cm && re12.z === e12.z_cm && re12.yaw === MV.cdegToRad(e12.yaw_cdeg) && checkText.includes(rb.hash64) && /format version 2/.test(checkText),
+      { b12: [re12.x, re12.z], check: checkText.slice(0, 60) });
+    await ev('document.querySelector(\'#buildingList li[data-id="12"]\').click()');
+    await ev('document.getElementById("pRevert").click()');
+    v = await variant();
+    step('Reset in the panel: the building follows its base again, the file goes back to version 1', v.buildings.length === 0 && v.format_version === 1 && /format version 1/.test(await ev('document.getElementById("check").textContent')), { version: v.format_version });
 
     // ---- eye height, map without ground
     await ev('document.querySelector(\'#baseList li[data-id="1"]\').click()');

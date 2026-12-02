@@ -1,7 +1,8 @@
 # Steelbound Map Editor
 
-Make your own layout of a **Line of Contact** map: move and turn the bases,
-change their side and strength, place the Battle Royal start points, pick the
+Make your own layout of a **Line of Contact** map: move and turn the bases and
+single buildings, change the side and strength of the bases, place the Battle
+Royal start points, pick the
 home bases for Capture the Container and set the time limit. The editor saves
 your changes as a small **map variant** file (`.sbmv.json`) that Steelbound
 applies when a mission starts.
@@ -24,7 +25,7 @@ state; switch between *Top view*, *Both* and *3D* at the top right.
 
 | What | How |
 |---|---|
-| Select | Click a base or start point, in either view or in the lists on the left |
+| Select | Click a base or start point, in either view or in the lists on the left; zoom in to click a single building |
 | Move | Drag it. The buildings of a base (everything within 300 m) move and turn with it |
 | Turn | <kbd>Q</kbd> / <kbd>E</kbd> by 15° (<kbd>Shift</kbd>: 1°), or the heading field |
 | Exact place | X / Z fields on the right (metres) |
@@ -42,6 +43,24 @@ container rules, home bases A and B marked).
 On the left you set the variant's **name** and **license** (both required), an
 optional short **author** name and description, the **modes** it applies in,
 a different **time limit** and the **container home bases**.
+
+## Single buildings
+
+Zoom in on a base in the top view (or get close in the 3D view) and click one
+of its buildings. Drag it to move it, turn it with <kbd>Q</kbd> / <kbd>E</kbd>
+or the heading field – the same controls as for a base. The panel on the right
+names it **Building #index (type)**: its place in the map's object table and
+its building type in your copy.
+
+A building moves and turns with its base until you move or turn it on its own.
+From then on it keeps its own place (and heading, if you turned it), even when
+you move its base later; the other buildings of the base still follow the base.
+**Reset** (in the panel or in the list *Single buildings* on the left) gives the
+building back to its base. A variant can change up to 64 single buildings.
+
+If a file names a building that your copy has not at that place (another
+release of the game or another map), the editor marks it as *missing* and the
+game skips it – nothing else is changed.
 
 ## Map image
 
@@ -93,8 +112,12 @@ modes it lists.
 
 ## Format
 
-The format is `steelbound-map-variant` version 1, specified by the Steelbound
-project. The editor's command line check gives the same answer as the game:
+The format is `steelbound-map-variant`, specified by the Steelbound project.
+The editor reads versions 1 and 2 and saves version 2 only when the variant
+changes single buildings (`buildings`); every other variant stays version 1,
+so files saved before keep their checksum. A Steelbound release that knows
+only version 1 refuses a file with single buildings. The editor's command line
+check gives the same answer as the game:
 
 ```
 node tools/map-editor/cli/mapvar-check.js my-layout.sbmv.json

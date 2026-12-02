@@ -10,7 +10,7 @@ map layouts.
 | Tool | What it does |
 |---|---|
 | [Texture Studio](tools/texture-studio/) | Reads the textures straight from your own game image, lets you add your own 2× / 4× versions, builds a `.sbpack` texture pack and checks it with the launcher's rules. Works for the whole game or just a part, for example only the cockpit. Runs on its own, without Steelbound. |
-| [Map Editor](tools/map-editor/) | Reads the maps of Line of Contact from your own game image and lets you move and turn the bases, change sides and strength, place the Battle Royal start points, pick the Capture the Container home bases and set the time limit – in a top view and a simplified 3D view. Saves a small map variant file that Steelbound applies at mission start. Runs on its own, without Steelbound. |
+| [Map Editor](tools/map-editor/) | Reads the maps of Line of Contact from your own game image and lets you move and turn the bases and single buildings, change sides and strength, place the Battle Royal start points, pick the Capture the Container home bases and set the time limit – in a top view and a simplified 3D view. Saves a small map variant file that Steelbound applies at mission start. Runs on its own, without Steelbound. |
 
 More tools may follow in `tools/<name>/`.
 

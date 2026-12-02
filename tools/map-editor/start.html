@@ -75,14 +75,17 @@
       <ul class="list" id="baseList"></ul>
       <h2>Battle Royal start points <span class="muted small" id="nStarts"></span></h2>
       <ul class="list" id="startList"></ul>
+      <h2>Single buildings <span class="muted small" id="nBuildings"></span></h2>
+      <ul class="list" id="buildingList"></ul>
+      <p class="muted small" id="buildingHint">Zoom in on a base and click one of its buildings to move or turn it on its own.</p>
     </section>
   </aside>
 
   <section id="views">
     <div id="welcome">
       <h1>Steelbound Map Editor</h1>
-      <p>Move and turn the bases of a Line of Contact map, change their side and strength, place the Battle Royal start
-        points, pick the home bases for Capture the Container and set the time limit. The editor saves your changes as a
+      <p>Move and turn the bases of a Line of Contact map and single buildings, change the side and strength of the bases,
+        place the Battle Royal start points, pick the home bases for Capture the Container and set the time limit. The editor saves your changes as a
         small <b>map variant</b> file (<code>.sbmv.json</code>) that Steelbound applies when a mission starts.</p>
       <ol>
         <li><b>Open game image…</b> and pick your own Line of Contact disc image (or an unpacked game folder).</li>
@@ -97,9 +100,9 @@
         <div class="seg" id="bgSeg"><button data-bg="map" title="The map image of your copy">Map image</button><button data-bg="relief" title="Shaded ground height">Relief</button><button data-bg="both" title="The map image over the relief">Both</button></div>
         <label class="inline range" title="Opacity of the map image"><input id="bgAlpha" type="range" min="0" max="100" step="5" value="70"> <span id="bgAlphaVal">70 %</span></label>
       </div>
-      <div class="hint" id="hint2d">Drag: move · Q/E: turn 15° (Shift: 1°) · Wheel: zoom · Right drag: pan · Del: back to original</div></div>
+      <div class="hint" id="hint2d">Drag: move · Q/E: turn 15° (Shift: 1°) · Wheel: zoom (zoom in to pick single buildings) · Right drag: pan · Del: back to original</div></div>
     <div id="view3dWrap" class="view" hidden><canvas id="view3d"></canvas>
-      <div class="hint" id="hint3d">Drag a base: move · Left drag: orbit · Right drag: pan · Wheel: zoom</div>
+      <div class="hint" id="hint3d">Drag a base or building: move · Left drag: orbit · Right drag: pan · Wheel: zoom</div>
       <div class="viewbar"><label class="inline chip" id="mapGroundF" title="Paint the ground with the map image of your copy"><input type="checkbox" id="mapGround" checked> Map image on ground</label><button id="btnEye" title="Look from a walker's eye height at the selection (W/A/S/D to walk, drag to look)">VT eye height</button><button id="btnOrbit" hidden>Orbit view</button></div>
       <div class="note" id="no3d" hidden>The 3D preview needs WebGL, which this browser does not offer. The top view works without it.</div>
     </div>
