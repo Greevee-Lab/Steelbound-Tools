@@ -11,7 +11,14 @@ The editor is a plain web page. It works offline, has no network access,
 uploads nothing and contains no game data – it reads the maps from **your own
 copy** of the game, on your computer, while it runs.
 
+Version **0.2.0** – see [Changes](#changes).
+
 ## Start
+
+Download the newest `Steelbound-Map-Editor-<version>.zip` from the
+[Releases page](https://github.com/Greevee-Lab/Steelbound-Tools/releases)
+and unzip it anywhere (or use `tools/map-editor/` from a clone of this
+repository – it is the same page).
 
 1. Double-click **`start.html`** (current Chrome or Edge).
 2. **Open game image…** and pick your own Line of Contact disc image
@@ -160,6 +167,23 @@ check gives the same answer as the game:
 ```
 node tools/map-editor/cli/mapvar-check.js my-layout.sbmv.json
 ```
+
+## Changes
+
+### 0.2.0 – first release
+
+- **Top view and simplified 3D view** of every Line of Contact map: move and
+  turn the bases, change side and strength, place the Battle Royal start
+  points, pick the Capture the Container home bases, set the time limit.
+- **Map image:** the overview image of the map from your own copy under the
+  top view and on the 3D ground, together with the shaded relief.
+- **Single buildings:** move and turn single buildings, not only whole bases
+  (format version 2).
+- **Other objects:** move scenery and obstacles too (format version 3). The
+  editor names why an object cannot move.
+- **Real sizes:** objects are drawn with their real size, taken from their
+  collision shape or, where they have none, from their 3D model.
+- **Overlap hint:** the editor points out objects that overlap.
 
 ## License
 

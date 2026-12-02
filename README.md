@@ -46,11 +46,22 @@ SHA-256 checksum for the zip.
 **From source:** clone this repository and open
 `tools/texture-studio/start.html` – it is the same page.
 
-## Map Editor
+## Download: Map Editor
 
-Open `tools/map-editor/start.html` (current Chrome or Edge) and follow
-[the Map Editor guide](tools/map-editor/README.md). Like the studio it is a
-plain web page: offline, no network access, nothing uploaded.
+1. Download the newest **`Steelbound-Map-Editor-<version>.zip`** from the
+   [Releases page](https://github.com/Greevee-Lab/Steelbound-Tools/releases)
+   (releases named "Map Editor").
+2. Unzip it anywhere (for example your desktop).
+3. Double-click **`start.html`** – it opens in your browser (a current Chrome
+   or Edge).
+4. Follow the steps in [the Map Editor guide](tools/map-editor/README.md)
+   (also included in the download as `README.md`).
+
+Like the studio it is a plain web page: offline, no network access, nothing
+uploaded, no game data. Each release lists a SHA-256 checksum for the zip.
+
+**From source:** clone this repository and open
+`tools/map-editor/start.html` – it is the same page.
 
 ## License
 

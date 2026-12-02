@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds the Map Editor download and publishes it as a GitHub release.
+# Start: push a tag "map-editor-v<version>" (version = EDITOR_VERSION in
+# tools/map-editor/js/app/app.js), e.g.
+#   git tag map-editor-v0.2.0 && git push origin map-editor-v0.2.0
+name: Release Map Editor
+
+on:
+  push:
+    tags: ['map-editor-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Tests
+        run: npm test
+      - name: Repository check (no game data, no binaries)
+        run: npm run check
+      - name: Build download
+        run: node scripts/build-release.js --tool map-editor --tag "$GITHUB_REF_NAME"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#map-editor-v}"
+          ZIP="out/release/Steelbound-Map-Editor-${VERSION}.zip"
+          SHA="$(grep "Steelbound-Map-Editor-${VERSION}.zip" out/release/SHA256SUMS | cut -d' ' -f1)"
+          test -n "$SHA"
+          cat > out/release/notes.md <<EOF
+          **Steelbound Map Editor ${VERSION}** – make your own map layouts for Line of Contact.
+
+          1. Download \`Steelbound-Map-Editor-${VERSION}.zip\` below.
+          2. Unzip it anywhere.
+          3. Double-click **\`start.html\`** – it opens in your browser (current Chrome or Edge).
+
+          Nothing to install. The editor works offline, has no network access and uploads nothing. It contains no game data – it only reads your own copy of the game. Map variants are experimental in Steelbound.
+
+          What's new: see the Changes section in the included \`README.md\`.
+
+          SHA-256: \`${SHA}\`
+          EOF
+          gh release create "$GITHUB_REF_NAME" "$ZIP" out/release/SHA256SUMS \
+            --title "Map Editor ${VERSION}" --notes-file out/release/notes.md --latest=false

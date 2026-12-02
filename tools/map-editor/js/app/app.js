@@ -5,7 +5,7 @@
   'use strict';
   const { mapvar: MV, locdata: LD, scene: SC, view2d: V2, view3d: V3 } = globalThis.SBME;
   const XD = globalThis.SBTS.xdvdfs; // js/core/xdvdfs.js is the Texture Studio's reader, kept identical
-  const EDITOR_VERSION = '0.1.0';
+  const EDITOR_VERSION = '0.2.0';
   const $ = (id) => document.getElementById(id);
   const ROT_STEP = 1500, ROT_FINE = 100; // hundredths of a degree
 
