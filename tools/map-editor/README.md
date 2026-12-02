@@ -79,7 +79,9 @@ Buildings, bases and objects are drawn with their **real footprint and height**
 in both views. The editor reads them from the collision shapes in your copy
 (`media/bin/ATARI.bin`) – the boxes the game itself uses for hits and
 collisions – while it runs; nothing of it is saved or put into a variant file.
-An L-shaped wall therefore shows up as two boxes. Items without a collision
+Each collision surface is drawn as its own box: walls are thin plates, roofs
+flat ones, and a large building shows up as its hollow shell with what stands
+inside it. Items without a collision
 shape, or with a shape made of several moving parts, are drawn with a dashed
 stand-in size, and the panel says so.
 
