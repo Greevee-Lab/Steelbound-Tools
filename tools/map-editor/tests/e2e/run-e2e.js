@@ -191,10 +191,10 @@ async function main() {
         const m = Number((process.env.MAPS || '7,10').split(',')[0]);
         await ev('SBME.app.selectMap(' + m + ', false)');
         await sleep(800);
-        const rs = await ev('(() => { const d = SBME.app.v2.d, near = (b) => d.parts.filter((p) => (p.x - b.x) ** 2 + (p.z - b.z) ** 2 < 9e8).length, b = d.bases.reduce((a, x) => (near(x) > near(a) ? x : a)); SBME.app.state.sel = { kind: "base", id: b.id }; SBME.app.update(); const ps = d.parts.filter((p) => (p.x - b.x) ** 2 + (p.z - b.z) ** 2 < 9e8), cx = ps.length ? ps.reduce((s, p) => s + p.x, 0) / ps.length : b.x, cz = ps.length ? ps.reduce((s, p) => s + p.z, 0) / ps.length : b.z; SBME.app.v2.scale = 1.6; SBME.app.v2.focus(cx, cz); SBME.app.v3.focus(cx, cz); SBME.app.v3.orbit.dist = 260; SBME.app.v3.render(); return JSON.stringify({ real: d.realSizes, exact: d.parts.filter((p) => p.exact).length, parts: d.parts.length, others: d.others.length, exactOthers: d.others.filter((o) => o.exact).length }); })()').then(JSON.parse);
+        const rs = await ev('(() => { const d = SBME.app.v2.d, near = (b) => d.parts.filter((p) => (p.x - b.x) ** 2 + (p.z - b.z) ** 2 < 9e8).length, b = d.bases.reduce((a, x) => (near(x) > near(a) ? x : a)); SBME.app.state.sel = { kind: "base", id: b.id }; SBME.app.update(); const ps = d.parts.filter((p) => (p.x - b.x) ** 2 + (p.z - b.z) ** 2 < 9e8), cx = ps.length ? ps.reduce((s, p) => s + p.x, 0) / ps.length : b.x, cz = ps.length ? ps.reduce((s, p) => s + p.z, 0) / ps.length : b.z; SBME.app.v2.scale = 1.6; SBME.app.v2.focus(cx, cz); SBME.app.v3.focus(cx, cz); SBME.app.v3.orbit.dist = 260; SBME.app.v3.render(); return JSON.stringify({ real: d.realSizes, exact: d.parts.filter((p) => p.exact).length, parts: d.parts.length, others: d.others.length, exactOthers: d.others.filter((o) => o.exact).length, fromModel: d.parts.concat(d.others).filter((o) => o.sizeFrom === "model").length }); })()').then(JSON.parse);
         await sleep(800);
         await shot('own_sizes_split.png');
-        step('own copy: real sizes from the collision shapes (' + rs.exact + ' of ' + rs.parts + ' buildings, ' + rs.exactOthers + ' of ' + rs.others + ' other objects)', rs.real && rs.exact > 0, rs);
+        step('own copy: real sizes from the collision shapes and models (' + rs.exact + ' of ' + rs.parts + ' buildings, ' + rs.exactOthers + ' of ' + rs.others + ' other objects, ' + rs.fromModel + ' of them from models)', rs.real && rs.exact > 0, rs);
       }
       if (process.env.EDIT_MAP) {
         // one real edit with your own copy: drag the first base, turn it, 5 min time limit, save
@@ -455,9 +455,13 @@ async function main() {
     step('Reset in the panel: the building follows its base again, the file goes back to version 1', v.buildings.length === 0 && v.format_version === 1 && /format version 1/.test(await ev('document.getElementById("check").textContent')), { version: v.format_version });
 
     // ---- real sizes, other objects (format version 3), overlap hint
-    const sizes = await ev('JSON.stringify({ real: SBME.app.v2.d.realSizes, p12: SBME.app.v2.d.parts.find((p) => p.index === 12), p14: SBME.app.v2.d.parts.find((p) => p.index === 14), hint: document.getElementById("sizeHint").textContent })').then(JSON.parse);
-    step('real sizes: buildings show the size of their collision shape (20 x 8 x 30 m), a building without one a dashed stand-in',
-      sizes.real && JSON.stringify(sizes.p12.size) === '[20,8,30]' && sizes.p12.exact && !sizes.p14.exact && /real size/i.test(sizes.hint), { p12: sizes.p12.size, p14: sizes.p14.exact, hint: sizes.hint });
+    const sizes = await ev('JSON.stringify({ real: SBME.app.v2.d.realSizes, p12: SBME.app.v2.d.parts.find((p) => p.index === 12), p14: SBME.app.v2.d.parts.find((p) => p.index === 14), o32: SBME.app.v2.d.others.find((o) => o.index === 32), hint: document.getElementById("sizeHint").textContent })').then(JSON.parse);
+    step('real sizes: a building with a collision shape shows its size (20 x 8 x 30 m), one without the size of its model (24 x 6 x 6 m, two boxes), an object with neither a dashed stand-in',
+      sizes.real && JSON.stringify(sizes.p12.size) === '[20,8,30]' && sizes.p12.exact && sizes.p12.sizeFrom === 'collision' && sizes.p14.exact && sizes.p14.sizeFrom === 'model' && JSON.stringify(sizes.p14.size) === '[24,6,6]' && sizes.p14.boxes.length === 2 && !sizes.o32.exact && /real size/i.test(sizes.hint),
+      { p12: sizes.p12.size, p14: [sizes.p14.sizeFrom, sizes.p14.size], o32: sizes.o32.exact, hint: sizes.hint });
+    await ev('SBME.app.state.sel = { kind: "building", id: 14 }; SBME.app.update()');
+    const info14 = await ev('document.getElementById("pInfo").textContent');
+    step('real sizes: the panel names the model as the source of the size', /from its 3D model in your copy/.test(info14), info14.slice(-160));
     const OBJ = 29, FIXED = 30;
     const objAt = await ev('JSON.stringify(SBME.app.state.md.others.find((o) => o.index === ' + OBJ + '))').then(JSON.parse);
     await ev('(() => { const v = SBME.app.v2; v.scale = 1.2; v.focus(' + objAt.x + ', ' + objAt.z + '); })()');
