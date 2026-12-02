@@ -23,7 +23,8 @@ function main(argv) {
     const r = MV.check(new Uint8Array(buf));
     if (!r.ok) { console.log(f + ': INVALID - ' + r.error); bad++; continue; }
     if (canon) process.stdout.write(r.text);
-    else console.log(f + ': OK map ' + r.variant.map + ', ' + r.variant.bases.length + ' bases, ' + r.variant.starts.length + ' starts, checksum ' + r.hash64);
+    else console.log(f + ': OK map ' + r.variant.map + ', ' + r.variant.bases.length + ' bases, ' + r.variant.starts.length + ' starts' +
+      (r.variant.buildings.length ? ', ' + r.variant.buildings.length + ' buildings' : '') + ', checksum ' + r.hash64);
   }
   return bad ? 1 : 0;
 }

@@ -23,6 +23,9 @@ function doc(extra, omit) {
   return obj(pairs);
 }
 const raw = (s) => 'RAW:' + s;
+// the same with format_version 2 (single buildings)
+const doc2 = (extra, omit) => doc(extra, omit).replace('"format_version": 1', '"format_version": 2');
+const blist = (entries) => raw('[' + entries.join(', ') + ']');
 const B = (s) => Buffer.from(s, 'utf8');
 // made-up local paths, split so the repository check does not take them for real ones
 const U = 'Us' + 'ers', HM = '/ho' + 'me/';
@@ -90,6 +93,25 @@ function cases() {
   add('del_char_raw', doc([['author', 'a\u007fb']]));
   add('utf8_4byte_raw', doc([['author', '\u{10FFFF}']]));
   add('utf8_raw_2_3_4_bytes', authorBytes([0xc3, 0xa4, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80]));
+  // format_version 2: single buildings
+  add('v2_min', doc2());
+  add('v2_buildings_empty_list', doc2([['buildings', raw('[]')]]));
+  add('v2_buildings_example', doc2([['buildings', blist(['{"yaw": 45.5, "type": 942, "index": 7}', '{"index": 2, "type": 940, "pos": [1000.25, 2000]}'])]]));
+  add('v2_buildings_sorted_on_write', doc2([['buildings', blist(['{"index": 300, "type": 946, "yaw": 1}', '{"index": 12, "type": 944, "pos": [5, 6]}', '{"index": 299, "type": 940, "pos": [7, 8], "yaw": 9}', '{"index": 0, "type": 942, "yaw": 0}'])]]));
+  add('v2_building_bounds', doc2([['buildings', blist(['{"index": 0, "type": 940, "pos": [0, 14000]}', '{"index": 4095, "type": 946, "pos": [14000.00, 0.0]}'])]]));
+  add('v2_building_types_all', doc2([['buildings', blist(['{"index": 1, "type": 940, "yaw": 10}', '{"index": 2, "type": 942, "yaw": 20}', '{"index": 3, "type": 944, "yaw": 30}', '{"index": 4, "type": 946, "yaw": 40}'])]]));
+  add('v2_building_yaw_normalised', doc2([['buildings', blist(['{"index": 1, "type": 940, "yaw": -90}', '{"index": 2, "type": 940, "yaw": 720.5}', '{"index": 3, "type": 940, "yaw": 359.999}', '{"index": 4, "type": 940, "yaw": -0.004}', '{"index": 5, "type": 940, "yaw": 36000}', '{"index": 6, "type": 940, "yaw": -36000}'])]]));
+  add('v2_building_pos_round', doc2([['buildings', blist(['{"index": 1, "type": 942, "pos": [100.125, 100.124]}', '{"index": 2, "type": 942, "pos": [13999.995, 0.005]}', '{"index": 3, "type": 942, "pos": [100.1299999, 1]}'])]]));
+  add('v2_building_neg_zero', doc2([['buildings', blist(['{"index": 8, "type": 944, "yaw": -0, "pos": [-0, -0.0]}'])]]));
+  add('v2_buildings_64', doc2([['buildings', blist(Array.from({ length: 64 }, (_, i) => '{"index": ' + (4095 - i * 61) + ', "type": ' + [940, 942, 944, 946][i % 4] + ', "yaw": ' + i * 5.25 + '}'))]]));
+  add('v2_buildings_full', doc2([
+    ['author', 'tester'], ['modes', ['conquest']],
+    ['ctc', raw('{"home": [1, 2]}')], ['match', raw('{"time_limit_s": 1200}')],
+    ['buildings', blist(['{"index": 40, "type": 944, "pos": [6100, 7100], "yaw": 180}', '{"index": 39, "type": 940, "yaw": 3.75}'])],
+    ['battle_royal_starts', raw('[{"id": 2, "yaw": 90}]')],
+    ['bases', raw('[{"id": 2, "pos": [6000.5, 7000], "yaw": 90}]')],
+  ]));
+  add('v2_buildings_before_version', '{"buildings":[{"index":5,"type":946,"pos":[1,2]}],"license":"CC0-1.0","map":3,"name":"Order","game":"loc","format_version":2,"format":"steelbound-map-variant"}');
 
   // ---- invalid: JSON
   add('empty', '');
@@ -133,7 +155,9 @@ function cases() {
   add('format_escaped_same_text', doc().replace('steelbound-map-variant', 'steelbound\\u002dmap-variant'));
   add('key_escaped', doc().replace('"map":', '"m\\u0061p":'));
   add('version_missing', doc([], ['format_version']));
-  add('version_newer', doc().replace('"format_version": 1', '"format_version": 2'));
+  add('version_newer', doc().replace('"format_version": 1', '"format_version": 3'));
+  add('version_1000', doc().replace('"format_version": 1', '"format_version": 1000'));
+  add('version_2_decimal', doc().replace('"format_version": 1', '"format_version": 2.0'));
   add('version_zero', doc().replace('"format_version": 1', '"format_version": 0'));
   add('version_decimal', doc().replace('"format_version": 1', '"format_version": 1.0'));
   add('game_missing', doc([], ['game']));
@@ -205,6 +229,44 @@ function cases() {
   add('match_time_decimal', doc([['match', raw('{"time_limit_s": 900.5}')]]));
   add('match_unknown_key', doc([['match', raw('{"lives": 3}')]]));
   add('huge_integer', doc().replace('"map": 10', '"map": 1000000000000'));
+  // ---- invalid: single buildings
+  const b1 = (e) => doc2([['buildings', blist([e])]]);
+  add('v1_buildings', doc([['buildings', blist(['{"index": 1, "type": 940, "yaw": 1}'])]]));
+  add('v1_buildings_empty_list', doc([['buildings', raw('[]')]]));
+  add('v3_buildings', doc([['buildings', blist(['{"index": 1, "type": 940, "yaw": 1}'])]]).replace('"format_version": 1', '"format_version": 3'));
+  add('building_type_base', b1('{"index": 1, "type": 936, "yaw": 1}'));
+  add('building_type_941', b1('{"index": 1, "type": 941, "pos": [1, 1]}'));
+  add('building_type_0', b1('{"index": 1, "type": 0, "yaw": 1}'));
+  add('building_type_big', b1('{"index": 1, "type": 66476, "yaw": 1}'));
+  add('building_type_decimal', b1('{"index": 1, "type": 940.0, "yaw": 1}'));
+  add('building_type_exponent', b1('{"index": 1, "type": 9.4e2, "yaw": 1}'));
+  add('building_type_string', b1('{"index": 1, "type": "940", "yaw": 1}'));
+  add('building_type_missing', b1('{"index": 1, "yaw": 1}'));
+  add('building_index_missing', b1('{"type": 940, "yaw": 1}'));
+  add('building_index_4096', b1('{"index": 4096, "type": 940, "yaw": 1}'));
+  add('building_index_negative', b1('{"index": -1, "type": 940, "yaw": 1}'));
+  add('building_index_decimal', b1('{"index": 1.5, "type": 940, "yaw": 1}'));
+  add('building_index_null', b1('{"index": null, "type": 940, "yaw": 1}'));
+  add('building_no_change', b1('{"index": 1, "type": 940}'));
+  add('building_index_repeated', doc2([['buildings', blist(['{"index": 1, "type": 940, "yaw": 1}', '{"index": 1, "type": 942, "yaw": 2}'])]]));
+  add('building_index_repeated_far', doc2([['buildings', blist(['{"index": 9, "type": 940, "yaw": 1}', '{"index": 3, "type": 942, "yaw": 2}', '{"index": 9, "type": 946, "pos": [1, 2]}'])]]));
+  add('building_pos_too_far', b1('{"index": 1, "type": 940, "pos": [14000.01, 5]}'));
+  add('building_pos_round_over', b1('{"index": 1, "type": 940, "pos": [5, 14000.005]}'));
+  add('building_pos_negative', b1('{"index": 1, "type": 940, "pos": [-0.01, 5]}'));
+  add('building_pos_3', b1('{"index": 1, "type": 940, "pos": [1, 2, 3]}'));
+  add('building_pos_1', b1('{"index": 1, "type": 940, "pos": [1]}'));
+  add('building_pos_string', b1('{"index": 1, "type": 940, "pos": ["1", 2]}'));
+  add('building_pos_exponent', b1('{"index": 1, "type": 940, "pos": [1e3, 2]}'));
+  add('building_pos_object', b1('{"index": 1, "type": 940, "pos": {"x": 1, "z": 2}}'));
+  add('building_yaw_too_big', b1('{"index": 1, "type": 940, "yaw": 36000.01}'));
+  add('building_yaw_string', b1('{"index": 1, "type": 940, "yaw": "90"}'));
+  add('building_unknown_key', b1('{"index": 1, "type": 940, "yaw": 1, "side": 0}'));
+  add('building_key_y', b1('{"index": 1, "type": 940, "pos": [1, 2], "y": 3}'));
+  add('building_not_object', doc2([['buildings', raw('[5]')]]));
+  add('buildings_not_list', doc2([['buildings', raw('{}')]]));
+  add('buildings_null', doc2([['buildings', raw('null')]]));
+  add('buildings_65', doc2([['buildings', blist(Array.from({ length: 65 }, (_, i) => '{"index": ' + i + ', "type": 944, "yaw": ' + i + '}'))]]));
+  add('buildings_duplicate_key', doc2([['buildings', raw('[]')], ['buildings', raw('[]')]]));
   return c;
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// mapvar.js - the "steelbound-map-variant" format (version 1): read, check,
-// clean, write the canonical form, checksum. Same decisions as the game
+// mapvar.js - the "steelbound-map-variant" format (versions 1 and 2): read,
+// check, clean, write the canonical form, checksum. Same decisions as the game
 // client's core (Steelbound, harness/src/mapvar.c, checked with
 // "mapvar_selftest <file>"); the conformance tests compare both on a set of
 // self-made files.
@@ -21,10 +21,14 @@
   'use strict';
 
   const FORMAT_ID = 'steelbound-map-variant';
-  const FORMAT_VERSION = 1;
+  const FORMAT_VERSION = 2;      // highest version this core reads
+  const FORMAT_VERSION_BASE = 1; // a new variant; 2 only with version 2 fields (buildings)
   const MAX_FILE = 64 * 1024;
   const MAX_BASES = 16;
   const MAX_STARTS = 10;
+  const MAX_BUILDINGS = 64;          // single building changes (format_version 2)
+  const BUILDING_INDEX_MAX = 4095;   // index in the map's object table
+  const BUILDING_TYPES = [940, 942, 944, 946]; // buildings of a base (0x3AC, 0x3AE, 0x3B0, 0x3B2)
   const NAME_CAP = 64, AUTHOR_CAP = 48, LICENSE_CAP = 48, DESC_CAP = 512;
   const LOC_MAPS = 27;
   const MODE = { conquest: 1, battle_royal: 2, capture_the_container: 4 };
@@ -333,9 +337,9 @@
   // ------------------------------------------------------------------ variant
   function emptyVariant() {
     return {
-      format_version: FORMAT_VERSION, game: 'loc', map: -1, modes: MODE_ALL, variant_version: 1,
+      format_version: FORMAT_VERSION_BASE, game: 'loc', map: -1, modes: MODE_ALL, variant_version: 1,
       name: '', author: '', license: '', description: '',
-      bases: [], starts: [], ctc_home: null, time_limit_s: 0,
+      bases: [], starts: [], buildings: [], ctc_home: null, time_limit_s: 0,
     };
   }
 
@@ -422,6 +426,34 @@
     return s;
   }
 
+  function parseBuilding(b, o) {
+    if (o.type !== JN.OBJ) fail('buildings: entry is not an object');
+    const e = { index: -1, type: 0, set: 0, x_cm: 0, z_cm: 0, yaw_cdeg: 0 };
+    let haveIndex = false, haveType = false;
+    for (const c of o.kids) {
+      if (isKey(b, c, 'index')) {
+        const v = getInt(b, c, 0, BUILDING_INDEX_MAX); if (v === null) fail('buildings: index must be 0..4095');
+        e.index = v; haveIndex = true;
+      } else if (isKey(b, c, 'type')) {
+        const t = getInt(b, c, 0, 65535);
+        if (t === null || BUILDING_TYPES.indexOf(t) < 0) fail('buildings: type must be a building type (940, 942, 944, 946)');
+        e.type = t; haveType = true;
+      } else if (isKey(b, c, 'pos')) {
+        if (c.type !== JN.ARR || c.kids.length !== 2) fail('buildings: pos must be [x, z] in metres');
+        const x = getCm(b, c.kids[0], XZ_MIN, XZ_MAX), z = getCm(b, c.kids[1], XZ_MIN, XZ_MAX);
+        if (x === null || z === null) fail('buildings: pos outside 0..14000 m');
+        e.x_cm = x; e.z_cm = z; e.set |= SET.POS;
+      } else if (isKey(b, c, 'yaw')) {
+        const v = getCdeg(b, c); if (v === null) fail('buildings: yaw (degrees) invalid');
+        e.yaw_cdeg = v; e.set |= SET.YAW;
+      } else fail('buildings: unknown key "' + keyName(b, c) + '"');
+    }
+    if (!haveIndex) fail('buildings: index missing');
+    if (!haveType) fail('buildings: type missing');
+    if (!e.set) fail('buildings: entry without a change');
+    return e;
+  }
+
   // bytes (Uint8Array) -> variant; throws MvError with the reason
   function parseBytes(input) {
     let b = input;
@@ -498,6 +530,14 @@
           if (v.starts.some((o) => o.id === x.id)) fail('battle_royal_starts: repeated id');
           v.starts.push(x);
         }
+      } else if (isKey(b, c, 'buildings')) {
+        if (v.format_version < 2) fail('buildings need format_version 2');
+        if (c.type !== JN.ARR || c.kids.length > MAX_BUILDINGS) fail('buildings: a list with at most 64 entries');
+        for (const e of c.kids) {
+          const x = parseBuilding(b, e);
+          if (v.buildings.some((o) => o.index === x.index)) fail('buildings: repeated index');
+          v.buildings.push(x);
+        }
       } else if (isKey(b, c, 'ctc')) {
         if (c.type !== JN.OBJ) fail('ctc must be an object');
         for (const m of c.kids) {
@@ -536,7 +576,7 @@
   // Check a variant (for example after editing). Throws MvError.
   function validate(v) {
     if (!v || typeof v !== 'object') fail('no variant');
-    if (v.format_version !== FORMAT_VERSION) fail('format_version');
+    if (!isInt(v.format_version) || v.format_version < 1 || v.format_version > FORMAT_VERSION) fail('format_version');
     if (v.game !== 'loc') fail('game must be loc');
     if (!isInt(v.map) || v.map < 0 || v.map >= LOC_MAPS) fail('map must be 0..26');
     if (!isInt(v.modes) || !v.modes || (v.modes & ~MODE_ALL)) fail('modes invalid');
@@ -560,6 +600,14 @@
         (!(s.set & SET.Y) || (isInt(s.y_cm) && s.y_cm >= Y_MIN && s.y_cm <= Y_MAX)))) fail('battle_royal_starts: pos outside the limits');
       if ((s.set & SET.YAW) && !(isInt(s.yaw_cdeg) && s.yaw_cdeg >= 0 && s.yaw_cdeg < 36000)) fail('battle_royal_starts: yaw');
       for (let k = 0; k < i; k++) if (v.starts[k].id === s.id) fail('battle_royal_starts: repeated id');
+    });
+    const bl = v.buildings === undefined ? [] : v.buildings;
+    if (!Array.isArray(bl) || bl.length > MAX_BUILDINGS || (bl.length && v.format_version < 2)) fail('buildings: too many entries or format_version below 2');
+    bl.forEach((e, i) => {
+      if (!isInt(e.index) || e.index < 0 || e.index > BUILDING_INDEX_MAX || BUILDING_TYPES.indexOf(e.type) < 0 || !e.set || (e.set & ~(SET.POS | SET.YAW))) fail('buildings: entry invalid');
+      if ((e.set & SET.POS) && !(isInt(e.x_cm) && isInt(e.z_cm) && e.x_cm >= XZ_MIN && e.x_cm <= XZ_MAX && e.z_cm >= XZ_MIN && e.z_cm <= XZ_MAX)) fail('buildings: pos outside 0..14000 m');
+      if ((e.set & SET.YAW) && !(isInt(e.yaw_cdeg) && e.yaw_cdeg >= 0 && e.yaw_cdeg < 36000)) fail('buildings: yaw');
+      for (let k = 0; k < i; k++) if (bl[k].index === e.index) fail('buildings: repeated index');
     });
     if (v.ctc_home !== null && v.ctc_home !== undefined) {
       const h = v.ctc_home;
@@ -603,7 +651,8 @@
     if (!v.name || !licenseOk(v.license)) fail('name or license empty after cleaning');
     const bases = v.bases.slice().sort((a, b) => a.id - b.id);
     const starts = v.starts.slice().sort((a, b) => a.id - b.id);
-    let o = '{\n  "format": ' + jsonStr(FORMAT_ID);
+    const buildings = (v.buildings || []).slice().sort((a, b) => a.index - b.index);
+    let o ='{\n  "format": ' + jsonStr(FORMAT_ID);
     o += ',\n  "format_version": ' + v.format_version;
     o += ',\n  "game": "loc",\n  "map": ' + v.map;
     o += ',\n  "name": ' + jsonStr(v.name);
@@ -628,6 +677,14 @@
         if (s.set & SET.POS) e += ', "pos": [' + fix2(s.x_cm) + ((s.set & SET.Y) ? ', ' + fix2(s.y_cm) : '') + ', ' + fix2(s.z_cm) + ']';
         if (s.set & SET.YAW) e += ', "yaw": ' + fix2(s.yaw_cdeg);
         return e + ' }';
+      }).join(',') + '\n  ]';
+    }
+    if (buildings.length) {
+      o += ',\n  "buildings": [' + buildings.map((e) => {
+        let s = '\n    { "index": ' + e.index + ', "type": ' + e.type;
+        if (e.set & SET.POS) s += ', "pos": [' + fix2(e.x_cm) + ', ' + fix2(e.z_cm) + ']';
+        if (e.set & SET.YAW) s += ', "yaw": ' + fix2(e.yaw_cdeg);
+        return s + ' }';
       }).join(',') + '\n  ]';
     }
     if (v.ctc_home) o += ',\n  "ctc": { "home": [' + v.ctc_home[0] + ', ' + v.ctc_home[1] + '] }';
@@ -740,9 +797,12 @@
   // Same rule as the client: a building (part) belongs to the nearest base within 300 m (original positions).
   const PART_RADIUS_CM = 30000;
 
-  // objects: [{kind:'base'|'part'|..., x, z, yaw (rad), baseId}] in cm (original);
-  // -> new array with moved/rotated positions for the variant's base changes (same formulas as the client)
-  function applyToObjects(v, objects) {
+  // objects: [{kind:'base'|'part'|..., index, type, x, z, yaw (rad), baseId}] in cm (original; index = place in
+  // the map's object table, type = object type);
+  // -> new array with moved/rotated positions for the variant's base changes, then its single buildings
+  // (absolute, only where the object at that index has the expected type) - same formulas and order as the client.
+  // stats (optional): gets buildings_set, buildings_missing and missing (indices of buildings not applied).
+  function applyToObjects(v, objects, stats) {
     const out = objects.map((o) => Object.assign({}, o));
     const bases = out.filter((o) => o.kind === 'base');
     const owner = new Map();
@@ -784,11 +844,22 @@
       if (e.set & SET.SIDE) b.side = e.side;
       if (e.set & SET.STRENGTH) b.strength = e.strength;
     }
+    const st = stats || {};
+    st.buildings_set = 0; st.buildings_missing = 0; st.missing = [];
+    for (const e of v.buildings || []) {
+      const o = out.find((x) => x.index === e.index);
+      if (!o || o.type !== e.type) { st.buildings_missing++; st.missing.push(e.index); continue; }
+      if (e.set & SET.POS) { o.x = Math.fround(e.x_cm); o.z = Math.fround(e.z_cm); }
+      if (e.set & SET.YAW) o.yaw = cdegToRad(e.yaw_cdeg);
+      o.moved = true;
+      o.single = e.set;
+      st.buildings_set++;
+    }
     return out;
   }
 
   const api = {
-    FORMAT_ID, FORMAT_VERSION, MAX_FILE, MAX_BASES, MAX_STARTS, NAME_CAP, AUTHOR_CAP, LICENSE_CAP, DESC_CAP, LOC_MAPS,
+    FORMAT_ID, FORMAT_VERSION, FORMAT_VERSION_BASE, MAX_FILE, MAX_BASES, MAX_STARTS, MAX_BUILDINGS, BUILDING_INDEX_MAX, BUILDING_TYPES, NAME_CAP, AUTHOR_CAP, LICENSE_CAP, DESC_CAP, LOC_MAPS,
     MODE, MODE_ALL, MODE_NAMES, SET, STRENGTH_INVULN, SIDE_NEUTRAL, XZ_MIN, XZ_MAX, Y_MIN, Y_MAX, TIME_MIN_S, TIME_MAX_S,
     PART_RADIUS_CM, MvError,
     emptyVariant, parseBytes, validate, write, checksum, check, sanitizeText, licenseOk, sha256, hex,

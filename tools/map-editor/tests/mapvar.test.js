@@ -98,6 +98,123 @@ test('written files are read back with the same checksum (editor -> client path)
   assert.deepEqual(r.variant.starts[0], v.starts[0]);
 });
 
+// ---- single buildings (format_version 2)
+const HEAD1 = '{"format":"steelbound-map-variant","format_version":1,"game":"loc","map":3,"name":"n","license":"CC0-1.0"';
+const HEAD2 = HEAD1.replace('"format_version":1', '"format_version":2');
+
+test('buildings: read, canonical form (after the start points, sorted by index), round trip', () => {
+  const r = MV.check(bytes(HEAD2 + ',"buildings":[{"yaw":45.5,"type":942,"index":7},{"index":2,"type":940,"pos":[1000.25,2000]}]}'));
+  assert.ok(r.ok, r.error);
+  assert.equal(r.variant.format_version, 2);
+  assert.deepEqual(r.variant.buildings, [
+    { index: 7, type: 942, set: MV.SET.YAW, x_cm: 0, z_cm: 0, yaw_cdeg: 4550 },
+    { index: 2, type: 940, set: MV.SET.POS, x_cm: 100025, z_cm: 200000, yaw_cdeg: 0 },
+  ]);
+  assert.ok(r.text.includes('"format_version": 2,'));
+  assert.ok(r.text.endsWith(',\n  "buildings": [\n    { "index": 2, "type": 940, "pos": [1000.25, 2000] },\n    { "index": 7, "type": 942, "yaw": 45.5 }\n  ]\n}\n'), r.text);
+  const again = MV.check(bytes(r.text));
+  assert.ok(again.ok && again.text === r.text && again.hash64 === r.hash64);
+  // order of the keys: buildings after battle_royal_starts, before ctc
+  const full = MV.check(bytes(HEAD2 + ',"ctc":{"home":[0,1]},"buildings":[{"index":1,"type":946,"yaw":-90}],"battle_royal_starts":[{"id":0,"yaw":1}]}'));
+  assert.ok(full.ok, full.error);
+  const at = (k) => full.text.indexOf('"' + k + '"');
+  assert.ok(at('battle_royal_starts') < at('buildings') && at('buildings') < at('ctc'), full.text);
+  assert.ok(full.text.includes('{ "index": 1, "type": 946, "yaw": 270 }'));
+});
+
+test('buildings: version 1 files stay version 1, the core writes the stored version', () => {
+  const v1 = MV.check(bytes(HEAD1 + ',"match":{"time_limit_s":300}}'));
+  assert.ok(v1.ok && v1.text.includes('"format_version": 1,') && !v1.text.includes('buildings'));
+  const v2 = MV.check(bytes(HEAD2 + ',"buildings":[]}'));
+  assert.ok(v2.ok && v2.text.includes('"format_version": 2,') && !v2.text.includes('buildings'), 'empty list: version 2 kept, no key written');
+  assert.notEqual(v1.hash64, v2.hash64);
+  assert.equal(MV.emptyVariant().format_version, MV.FORMAT_VERSION_BASE);
+  assert.equal(MV.FORMAT_VERSION, 2);
+});
+
+test('buildings: refused like the client', () => {
+  const bad = {
+    'buildings in version 1': HEAD1 + ',"buildings":[{"index":1,"type":940,"yaw":1}]}',
+    'empty list in version 1': HEAD1 + ',"buildings":[]}',
+    'version 3': HEAD1.replace('"format_version":1', '"format_version":3') + '}',
+    'not a building type': HEAD2 + ',"buildings":[{"index":1,"type":936,"yaw":1}]}',
+    'type missing': HEAD2 + ',"buildings":[{"index":1,"yaw":1}]}',
+    'index missing': HEAD2 + ',"buildings":[{"type":940,"yaw":1}]}',
+    'index 4096': HEAD2 + ',"buildings":[{"index":4096,"type":940,"yaw":1}]}',
+    'index -1': HEAD2 + ',"buildings":[{"index":-1,"type":940,"yaw":1}]}',
+    'no change': HEAD2 + ',"buildings":[{"index":1,"type":940}]}',
+    'repeated index': HEAD2 + ',"buildings":[{"index":1,"type":940,"yaw":1},{"index":1,"type":942,"yaw":2}]}',
+    'pos outside': HEAD2 + ',"buildings":[{"index":1,"type":940,"pos":[14000.01,5]}]}',
+    'pos with y': HEAD2 + ',"buildings":[{"index":1,"type":940,"pos":[1,2,3]}]}',
+    'unknown key': HEAD2 + ',"buildings":[{"index":1,"type":940,"yaw":1,"side":0}]}',
+    'entry not an object': HEAD2 + ',"buildings":[5]}',
+    'not a list': HEAD2 + ',"buildings":{}}',
+    '65 entries': HEAD2 + ',"buildings":[' + Array.from({ length: 65 }, (_, i) => '{"index":' + i + ',"type":944,"yaw":' + i + '}').join(',') + ']}',
+  };
+  for (const [what, text] of Object.entries(bad)) assert.equal(MV.check(bytes(text)).ok, false, what);
+  assert.match(MV.check(bytes(bad['buildings in version 1'])).error, /format_version 2/);
+  const ok64 = MV.check(bytes(HEAD2 + ',"buildings":[' + Array.from({ length: 64 }, (_, i) => '{"index":' + i * 7 + ',"type":944,"yaw":' + i + '}').join(',') + ']}'));
+  assert.ok(ok64.ok && ok64.variant.buildings.length === 64, ok64.error);
+});
+
+test('buildings: validate refuses what the client would refuse', () => {
+  const v = MV.emptyVariant();
+  Object.assign(v, { map: 3, name: 'n', license: 'CC0-1.0' });
+  v.buildings.push({ index: 1, type: 940, set: MV.SET.YAW, x_cm: 0, z_cm: 0, yaw_cdeg: 100 });
+  assert.throws(() => MV.validate(v), /format_version/); // version 1 with buildings
+  assert.throws(() => MV.write(v), MV.MvError);
+  v.format_version = 2;
+  assert.ok(MV.validate(v));
+  v.buildings[0].type = 0x3a8;
+  assert.throws(() => MV.validate(v), /buildings/);
+  v.buildings[0].type = 946;
+  v.buildings.push({ index: 1, type: 940, set: MV.SET.POS, x_cm: 5, z_cm: 5, yaw_cdeg: 0 });
+  assert.throws(() => MV.validate(v), /repeated/);
+  v.buildings[1].index = 4096;
+  assert.throws(() => MV.validate(v), /buildings/);
+  v.buildings[1].index = 4095; v.buildings[1].x_cm = MV.XZ_MAX + 1;
+  assert.throws(() => MV.validate(v), /pos/);
+  v.buildings[1].x_cm = MV.XZ_MAX; v.buildings[1].set = 0;
+  assert.throws(() => MV.validate(v), /buildings/);
+  v.buildings[1].set = MV.SET.POS | MV.SET.SIDE;
+  assert.throws(() => MV.validate(v), /buildings/);
+  v.buildings[1].set = MV.SET.POS;
+  v.format_version = 3;
+  assert.throws(() => MV.validate(v), /format_version/);
+  v.format_version = 2;
+  const c = MV.checksum(v);
+  const r = MV.check(bytes(c.text));
+  assert.ok(r.ok && r.hash64 === c.hash64, r.error);
+  assert.deepEqual(r.variant.buildings.map((e) => e.index), [1, 4095]);
+});
+
+test('preview: single buildings after the bases, absolute, only where the expected type stands (like the client)', () => {
+  // same layout as the client's self test: base 0 with two buildings, one building alone, another object, a missing index
+  const objs = [
+    { index: 0, type: 0x3a8, kind: 'base', baseId: 0, x: 100000, z: 100000, yaw: 0, side: 0 },
+    { index: 1, type: 0x3ac, kind: 'part', x: 103000, z: 100000, yaw: Math.fround(0.5) },
+    { index: 2, type: 0x3ae, kind: 'part', x: 100000, z: 104000, yaw: Math.fround(0.25) },
+    { index: 3, type: 0x3b2, kind: 'part', x: 400000, z: 400000, yaw: 1 },
+    { index: 4, type: 0x111, kind: 'other', x: 500000, z: 500000, yaw: 0 },
+  ];
+  const r = MV.check(bytes(HEAD2 + ',"bases":[{"id":0,"pos":[2000,2000]}],"buildings":[' +
+    '{"index":2,"type":942,"pos":[1100,1200],"yaw":180},{"index":3,"type":946,"yaw":90},' +
+    '{"index":4,"type":940,"pos":[1,1]},{"index":9,"type":940,"pos":[1,1]}]}'));
+  assert.ok(r.ok, r.error);
+  const st = {};
+  const out = MV.applyToObjects(r.variant, objs, st);
+  assert.deepEqual([st.buildings_set, st.buildings_missing, st.missing], [2, 2, [4, 9]]);
+  assert.deepEqual([out[1].x, out[1].z, out[1].single], [203000, 200000, undefined], 'building 1 follows its base');
+  assert.deepEqual([out[2].x, out[2].z, out[2].yaw, out[2].single], [110000, 120000, Math.fround(Math.PI), MV.SET.POS | MV.SET.YAW], 'building 2 on its own (absolute)');
+  assert.deepEqual([out[3].x, out[3].z, out[3].yaw, out[3].single], [400000, 400000, Math.fround(Math.PI / 2), MV.SET.YAW], 'building 3 only turned');
+  assert.deepEqual(out[4], objs[4], 'other type at the index: unchanged');
+  // only buildings, no bases: the base and its other building stay
+  const r2 = MV.check(bytes(HEAD2 + ',"buildings":[{"index":1,"type":940,"pos":[50,60]}]}'));
+  const out2 = MV.applyToObjects(r2.variant, objs);
+  assert.deepEqual([out2[1].x, out2[1].z, out2[0].x, out2[2].x], [5000, 6000, 100000, 100000]);
+  assert.equal(objs[1].x, 103000, 'input unchanged');
+});
+
 test('cleaning: paths, mail, control characters, spaces', () => {
   assert.equal(MV.sanitizeText('  hi\tthere  C:\\' + U + '\\a\\b.json  someone@example.org ok ', 64, false), 'hi there ok');
   assert.equal(MV.sanitizeText('one\r\ntwo\n\n\n\nthree', 512, true), 'one\ntwo\n\nthree');
