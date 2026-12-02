@@ -64,9 +64,9 @@
   // 3D models (media/bin/MODEL.bin), read the way the game reads them (see README, "Real sizes"): the same BIN0
   // archive; a map object's type at +2 is the number of its model. An entry: +0 u32 offset of the part list H,
   // +0x18 u32 offset of the index lists ({u32 offset (from there), u32 size} per part from part 1 on). At H:
-  // u8 number of parts, +2 u16 offset (from H) of the parents (u8 per part, part 0 = the object itself), from +8
-  // {u32 offset (from H) of the part, u32 size} per part. A part: f32 x/y/z where its origin sits in its parent
-  // (cm), f32 x/y/z turn (rad), +0x1C u32 size of its vertices, +0x20 u32 kind of drawing (6 = triangle strip),
+  // u8 number of parts, +2 u16 offset (from H) of the parents (u8 per part, part 0 = the object itself; a parent may
+  // come later in the list), from +8 {u32 offset (from H) of the part, u32 size} per part. A part: f32 x/y/z where its
+  // origin sits in its parent (cm), f32 x/y/z turn (rad), +0x1C u32 size of its vertices, +0x20 u32 kind of drawing (6 = triangle strip),
   // +0x24 u16 offset of its vertices (from the part), +0x26 u16 number of triangles, +0x28 u16 number of vertices.
   // A vertex is 16 or 20 bytes and starts with its position: three i16 in cm, in the object's frame - the same
   // frame and unit as the collision shapes (where both exist they match). The editor joins the triangles into the
@@ -334,21 +334,36 @@
     if (n < 2 || n > MODEL_MAX_PARTS || H + 8 + 8 * n > e.length) return null;
     const parents = H + u16(e, H + 2), lists = u32(e, 0x18);
     if (parents + n > e.length || lists + 8 * (n - 1) > e.length) return null;
+    // the parts: where each one sits in its parent and whether it is turned (parents may come later in the list)
+    const part = [null];
+    for (let p = 1; p < n; p++) {
+      const q = e[parents + p], d = H + u32(e, H + 8 + 8 * p);
+      if (q >= n || q === p || d + MODEL_PART > e.length) return null;
+      const t = [f32(e, d), f32(e, d + 4), f32(e, d + 8)], r = [f32(e, d + 12), f32(e, d + 16), f32(e, d + 20)];
+      if (!t.concat(r).every(Number.isFinite) || t.some((v) => Math.abs(v) > SHAPE_MAX_CM)) return null;
+      part.push({ q, d, t, turn: r.some((v) => v !== 0) });
+    }
     // origin of each part in the object's frame: exact while nothing above it is turned, otherwise only known to
-    // lie within unsure[p] cm of origin[p]
-    const origin = [[0, 0, 0]], unsure = [0], turned = [false];
+    // lie within unsure[p] cm of origin[p]; a chain of parents that comes back to itself breaks the layout
+    const origin = [[0, 0, 0]], unsure = [0], turned = [false], state = new Uint8Array(n); // 1 = in work, 2 = done
+    state[0] = 2;
+    const place = (p) => {
+      if (state[p] === 2) return true;
+      if (state[p] === 1) return false;
+      state[p] = 1;
+      const { q, t, turn } = part[p];
+      if (!place(q)) return false;
+      if (turned[q]) { origin[p] = origin[q]; unsure[p] = unsure[q] + Math.hypot(t[0], t[1], t[2]); }
+      else { origin[p] = [0, 1, 2].map((k) => origin[q][k] + t[k]); unsure[p] = unsure[q]; }
+      turned[p] = turned[q] || turn;
+      state[p] = 2;
+      return true;
+    };
+    for (let p = 1; p < n; p++) if (!place(p)) return null;
     const pieces = [];
     let approx = false;
     for (let p = 1; p < n; p++) {
-      const q = e[parents + p];
-      if (q >= p) return null;
-      const d = H + u32(e, H + 8 + 8 * p);
-      if (d + MODEL_PART > e.length) return null;
-      const t = [f32(e, d), f32(e, d + 4), f32(e, d + 8)], r = [f32(e, d + 12), f32(e, d + 16), f32(e, d + 20)];
-      if (!t.concat(r).every(Number.isFinite) || t.some((v) => Math.abs(v) > SHAPE_MAX_CM)) return null;
-      if (turned[q]) { origin[p] = origin[q]; unsure[p] = unsure[q] + Math.hypot(t[0], t[1], t[2]); }
-      else { origin[p] = [0, 1, 2].map((k) => origin[q][k] + t[k]); unsure[p] = unsure[q]; }
-      turned[p] = turned[q] || r.some((v) => v !== 0);
+      const d = part[p].d;
       const verts = u16(e, d + 0x28);
       if (!verts) continue;
       const size = u32(e, d + 0x1c), stride = size / verts, vb = d + u16(e, d + 0x24), prims = u16(e, d + 0x26);

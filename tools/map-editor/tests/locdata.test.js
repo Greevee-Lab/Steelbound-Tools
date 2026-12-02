@@ -301,6 +301,15 @@ test('models: damaged or unusual entries are refused (no shape, no crash)', () =
   assert.equal(mut((e) => { e[H] = 1; }), null, 'no part with vertices');
   assert.equal(mut((e) => { e[H] = LD.MODEL_MAX_PARTS + 1; }), null, 'too many parts');
   assert.equal(mut((e) => { e[H + e.readUInt16LE(H + 2) + 1] = 1; }), null, 'a part hangs on itself');
+  assert.equal(mut((e) => { e[H + e.readUInt16LE(H + 2) + 1] = 5; }), null, 'parent beyond the parts');
+  // parents later in the list are fine, a loop of parents is not
+  const chain = (p1, p2) => SG.modelEntry([
+    { parent: p1, t: [0, 100, 0], r: [0, 0, 0], stride: 20, boxes: [[0, 50, 0, 50, 50, 50]] },
+    { parent: p2, t: [1000, 0, 0], r: [0, 0, 0], stride: 20, boxes: [[0, 50, 0, 50, 50, 50]] },
+  ]);
+  const later = LD.parseModel(new Uint8Array(chain(2, 0)));
+  assert.deepEqual(later.boxes.map((b) => [b.cx, b.cy]), [[1000, 150], [1000, 50]], 'part 1 hangs on part 2 (listed after it): 1000 + 0, 0 + 100');
+  assert.equal(LD.parseModel(new Uint8Array(chain(2, 1))), null, 'parts 1 and 2 hang on each other');
   assert.equal(mut((e) => e.writeUInt32LE(5, part + 0x20)), null, 'not a triangle strip');
   assert.equal(mut((e) => e.writeUInt32LE(e.readUInt32LE(part + 0x1c) - 4, part + 0x1c)), null, 'unknown vertex size');
   assert.equal(mut((e) => e.writeUInt32LE(0x7fffff, part + 0x1c)), null, 'vertices outside');
