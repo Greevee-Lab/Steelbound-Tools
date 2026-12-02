@@ -21,14 +21,19 @@
   'use strict';
 
   const FORMAT_ID = 'steelbound-map-variant';
-  const FORMAT_VERSION = 2;      // highest version this core reads
-  const FORMAT_VERSION_BASE = 1; // a new variant; 2 only with version 2 fields (buildings)
+  const FORMAT_VERSION = 3;      // highest version this core reads
+  const FORMAT_VERSION_BASE = 1; // a new variant; 2 only with single buildings, 3 only with other objects
   const MAX_FILE = 64 * 1024;
   const MAX_BASES = 16;
   const MAX_STARTS = 10;
   const MAX_BUILDINGS = 64;          // single building changes (format_version 2)
   const BUILDING_INDEX_MAX = 4095;   // index in the map's object table
   const BUILDING_TYPES = [940, 942, 944, 946]; // buildings of a base (0x3AC, 0x3AE, 0x3B0, 0x3B2)
+  const MAX_OBJECTS = 64;            // other map objects (scenery, obstacles; format_version 3)
+  const TYPE_BASE = 0x3a8, TYPE_START = 0x4a0;
+  // A type an "objects" entry may have: anything but a base, a building of a base, a Battle Royal start point and
+  // the end marker. Whether the object can move in the game (flags 0) is checked where it is applied.
+  const isMovableObjectType = (t) => Number.isInteger(t) && t >= 0 && t <= 0xfffe && t !== TYPE_BASE && t !== TYPE_START && BUILDING_TYPES.indexOf(t) < 0;
   const NAME_CAP = 64, AUTHOR_CAP = 48, LICENSE_CAP = 48, DESC_CAP = 512;
   const LOC_MAPS = 27;
   const MODE = { conquest: 1, battle_royal: 2, capture_the_container: 4 };
@@ -339,7 +344,7 @@
     return {
       format_version: FORMAT_VERSION_BASE, game: 'loc', map: -1, modes: MODE_ALL, variant_version: 1,
       name: '', author: '', license: '', description: '',
-      bases: [], starts: [], buildings: [], ctc_home: null, time_limit_s: 0,
+      bases: [], starts: [], buildings: [], objects: [], ctc_home: null, time_limit_s: 0,
     };
   }
 
@@ -426,31 +431,35 @@
     return s;
   }
 
-  function parseBuilding(b, o) {
-    if (o.type !== JN.OBJ) fail('buildings: entry is not an object');
+  // an entry of "buildings" (objects false) or "objects" (objects true): same shape, other types
+  function parseBuilding(b, o, objects) {
+    const L = objects ? 'objects' : 'buildings';
+    if (o.type !== JN.OBJ) fail(L + ': entry is not an object');
     const e = { index: -1, type: 0, set: 0, x_cm: 0, z_cm: 0, yaw_cdeg: 0 };
     let haveIndex = false, haveType = false;
     for (const c of o.kids) {
       if (isKey(b, c, 'index')) {
-        const v = getInt(b, c, 0, BUILDING_INDEX_MAX); if (v === null) fail('buildings: index must be 0..4095');
+        const v = getInt(b, c, 0, BUILDING_INDEX_MAX); if (v === null) fail(L + ': index must be 0..4095');
         e.index = v; haveIndex = true;
       } else if (isKey(b, c, 'type')) {
         const t = getInt(b, c, 0, 65535);
-        if (t === null || BUILDING_TYPES.indexOf(t) < 0) fail('buildings: type must be a building type (940, 942, 944, 946)');
+        if (objects ? t === null || !isMovableObjectType(t) : t === null || BUILDING_TYPES.indexOf(t) < 0) {
+          fail(objects ? 'objects: type must not be a base, a building of a base or a start point' : 'buildings: type must be a building type (940, 942, 944, 946)');
+        }
         e.type = t; haveType = true;
       } else if (isKey(b, c, 'pos')) {
-        if (c.type !== JN.ARR || c.kids.length !== 2) fail('buildings: pos must be [x, z] in metres');
+        if (c.type !== JN.ARR || c.kids.length !== 2) fail(L + ': pos must be [x, z] in metres');
         const x = getCm(b, c.kids[0], XZ_MIN, XZ_MAX), z = getCm(b, c.kids[1], XZ_MIN, XZ_MAX);
-        if (x === null || z === null) fail('buildings: pos outside 0..14000 m');
+        if (x === null || z === null) fail(L + ': pos outside 0..14000 m');
         e.x_cm = x; e.z_cm = z; e.set |= SET.POS;
       } else if (isKey(b, c, 'yaw')) {
-        const v = getCdeg(b, c); if (v === null) fail('buildings: yaw (degrees) invalid');
+        const v = getCdeg(b, c); if (v === null) fail(L + ': yaw (degrees) invalid');
         e.yaw_cdeg = v; e.set |= SET.YAW;
-      } else fail('buildings: unknown key "' + keyName(b, c) + '"');
+      } else fail(L + ': unknown key "' + keyName(b, c) + '"');
     }
-    if (!haveIndex) fail('buildings: index missing');
-    if (!haveType) fail('buildings: type missing');
-    if (!e.set) fail('buildings: entry without a change');
+    if (!haveIndex) fail(L + ': index missing');
+    if (!haveType) fail(L + ': type missing');
+    if (!e.set) fail(L + ': entry without a change');
     return e;
   }
 
@@ -534,9 +543,17 @@
         if (v.format_version < 2) fail('buildings need format_version 2');
         if (c.type !== JN.ARR || c.kids.length > MAX_BUILDINGS) fail('buildings: a list with at most 64 entries');
         for (const e of c.kids) {
-          const x = parseBuilding(b, e);
+          const x = parseBuilding(b, e, false);
           if (v.buildings.some((o) => o.index === x.index)) fail('buildings: repeated index');
           v.buildings.push(x);
+        }
+      } else if (isKey(b, c, 'objects')) {
+        if (v.format_version < 3) fail('objects need format_version 3');
+        if (c.type !== JN.ARR || c.kids.length > MAX_OBJECTS) fail('objects: a list with at most 64 entries');
+        for (const e of c.kids) {
+          const x = parseBuilding(b, e, true);
+          if (v.objects.some((o) => o.index === x.index)) fail('objects: repeated index');
+          v.objects.push(x);
         }
       } else if (isKey(b, c, 'ctc')) {
         if (c.type !== JN.OBJ) fail('ctc must be an object');
@@ -609,6 +626,15 @@
       if ((e.set & SET.YAW) && !(isInt(e.yaw_cdeg) && e.yaw_cdeg >= 0 && e.yaw_cdeg < 36000)) fail('buildings: yaw');
       for (let k = 0; k < i; k++) if (bl[k].index === e.index) fail('buildings: repeated index');
     });
+    const ol = v.objects === undefined ? [] : v.objects;
+    if (!Array.isArray(ol) || ol.length > MAX_OBJECTS || (ol.length && v.format_version < 3)) fail('objects: too many entries or format_version below 3');
+    ol.forEach((e, i) => {
+      if (!isInt(e.index) || e.index < 0 || e.index > BUILDING_INDEX_MAX || !isMovableObjectType(e.type) || !e.set || (e.set & ~(SET.POS | SET.YAW))) fail('objects: entry invalid');
+      if ((e.set & SET.POS) && !(isInt(e.x_cm) && isInt(e.z_cm) && e.x_cm >= XZ_MIN && e.x_cm <= XZ_MAX && e.z_cm >= XZ_MIN && e.z_cm <= XZ_MAX)) fail('objects: pos outside 0..14000 m');
+      if ((e.set & SET.YAW) && !(isInt(e.yaw_cdeg) && e.yaw_cdeg >= 0 && e.yaw_cdeg < 36000)) fail('objects: yaw');
+      for (let k = 0; k < i; k++) if (ol[k].index === e.index) fail('objects: repeated index');
+      if (bl.some((x) => x.index === e.index)) fail('objects: index is already in buildings');
+    });
     if (v.ctc_home !== null && v.ctc_home !== undefined) {
       const h = v.ctc_home;
       if (!Array.isArray(h) || h.length !== 2 || !isInt(h[0]) || !isInt(h[1]) || h[0] < 0 || h[1] < 0 || h[0] > 63 || h[1] > 63 || h[0] === h[1]) fail('ctc.home: two different base ids 0..63');
@@ -652,6 +678,7 @@
     const bases = v.bases.slice().sort((a, b) => a.id - b.id);
     const starts = v.starts.slice().sort((a, b) => a.id - b.id);
     const buildings = (v.buildings || []).slice().sort((a, b) => a.index - b.index);
+    const objects = (v.objects || []).slice().sort((a, b) => a.index - b.index);
     let o ='{\n  "format": ' + jsonStr(FORMAT_ID);
     o += ',\n  "format_version": ' + v.format_version;
     o += ',\n  "game": "loc",\n  "map": ' + v.map;
@@ -681,6 +708,14 @@
     }
     if (buildings.length) {
       o += ',\n  "buildings": [' + buildings.map((e) => {
+        let s = '\n    { "index": ' + e.index + ', "type": ' + e.type;
+        if (e.set & SET.POS) s += ', "pos": [' + fix2(e.x_cm) + ', ' + fix2(e.z_cm) + ']';
+        if (e.set & SET.YAW) s += ', "yaw": ' + fix2(e.yaw_cdeg);
+        return s + ' }';
+      }).join(',') + '\n  ]';
+    }
+    if (objects.length) {
+      o += ',\n  "objects": [' + objects.map((e) => {
         let s = '\n    { "index": ' + e.index + ', "type": ' + e.type;
         if (e.set & SET.POS) s += ', "pos": [' + fix2(e.x_cm) + ', ' + fix2(e.z_cm) + ']';
         if (e.set & SET.YAW) s += ', "yaw": ' + fix2(e.yaw_cdeg);
@@ -801,7 +836,9 @@
   // the map's object table, type = object type);
   // -> new array with moved/rotated positions for the variant's base changes, then its single buildings
   // (absolute, only where the object at that index has the expected type) - same formulas and order as the client.
-  // stats (optional): gets buildings_set, buildings_missing and missing (indices of buildings not applied).
+  // stats (optional): gets buildings_set, buildings_missing and missing (indices of buildings not applied), then
+  // objects_set, objects_missing and objectsMissing for the other objects (applied only where the object at that
+  // index has the expected type and flags 0 - those are the ones the game puts back on the ground itself).
   function applyToObjects(v, objects, stats) {
     const out = objects.map((o) => Object.assign({}, o));
     const bases = out.filter((o) => o.kind === 'base');
@@ -855,11 +892,21 @@
       o.single = e.set;
       st.buildings_set++;
     }
+    st.objects_set = 0; st.objects_missing = 0; st.objectsMissing = [];
+    for (const e of v.objects || []) {
+      const o = out.find((x) => x.index === e.index);
+      if (!o || o.type !== e.type || o.flags !== 0 || !isMovableObjectType(o.type)) { st.objects_missing++; st.objectsMissing.push(e.index); continue; }
+      if (e.set & SET.POS) { o.x = Math.fround(e.x_cm); o.z = Math.fround(e.z_cm); }
+      if (e.set & SET.YAW) o.yaw = cdegToRad(e.yaw_cdeg);
+      o.moved = true;
+      o.single = e.set;
+      st.objects_set++;
+    }
     return out;
   }
 
   const api = {
-    FORMAT_ID, FORMAT_VERSION, FORMAT_VERSION_BASE, MAX_FILE, MAX_BASES, MAX_STARTS, MAX_BUILDINGS, BUILDING_INDEX_MAX, BUILDING_TYPES, NAME_CAP, AUTHOR_CAP, LICENSE_CAP, DESC_CAP, LOC_MAPS,
+    FORMAT_ID, FORMAT_VERSION, FORMAT_VERSION_BASE, MAX_FILE, MAX_BASES, MAX_STARTS, MAX_BUILDINGS, BUILDING_INDEX_MAX, BUILDING_TYPES, MAX_OBJECTS, isMovableObjectType, NAME_CAP, AUTHOR_CAP, LICENSE_CAP, DESC_CAP, LOC_MAPS,
     MODE, MODE_ALL, MODE_NAMES, SET, STRENGTH_INVULN, SIDE_NEUTRAL, XZ_MIN, XZ_MAX, Y_MIN, Y_MAX, TIME_MIN_S, TIME_MAX_S,
     PART_RADIUS_CM, MvError,
     emptyVariant, parseBytes, validate, write, checksum, check, sanitizeText, licenseOk, sha256, hex,

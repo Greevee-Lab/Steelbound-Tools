@@ -129,14 +129,14 @@ test('buildings: version 1 files stay version 1, the core writes the stored vers
   assert.ok(v2.ok && v2.text.includes('"format_version": 2,') && !v2.text.includes('buildings'), 'empty list: version 2 kept, no key written');
   assert.notEqual(v1.hash64, v2.hash64);
   assert.equal(MV.emptyVariant().format_version, MV.FORMAT_VERSION_BASE);
-  assert.equal(MV.FORMAT_VERSION, 2);
+  assert.equal(MV.FORMAT_VERSION, 3);
 });
 
 test('buildings: refused like the client', () => {
   const bad = {
     'buildings in version 1': HEAD1 + ',"buildings":[{"index":1,"type":940,"yaw":1}]}',
     'empty list in version 1': HEAD1 + ',"buildings":[]}',
-    'version 3': HEAD1.replace('"format_version":1', '"format_version":3') + '}',
+    'version 4': HEAD1.replace('"format_version":1', '"format_version":4') + '}',
     'not a building type': HEAD2 + ',"buildings":[{"index":1,"type":936,"yaw":1}]}',
     'type missing': HEAD2 + ',"buildings":[{"index":1,"yaw":1}]}',
     'index missing': HEAD2 + ',"buildings":[{"type":940,"yaw":1}]}',
@@ -179,7 +179,7 @@ test('buildings: validate refuses what the client would refuse', () => {
   v.buildings[1].set = MV.SET.POS | MV.SET.SIDE;
   assert.throws(() => MV.validate(v), /buildings/);
   v.buildings[1].set = MV.SET.POS;
-  v.format_version = 3;
+  v.format_version = 4;
   assert.throws(() => MV.validate(v), /format_version/);
   v.format_version = 2;
   const c = MV.checksum(v);
@@ -257,4 +257,69 @@ test('preview: buildings follow their base (nearest base within 300 m), like the
   assert.equal(out[4].x, 100000, 'outside 300 m stays');
   assert.equal(out[5].x, 290000, 'other base stays');
   assert.equal(objs[0].x, 100000, 'input unchanged');
+});
+
+// ---------------------------------------------------------------- other map objects (format_version 3)
+const HEAD3 = HEAD1.replace('"format_version":1', '"format_version":3');
+
+test('objects: version 3 read and written in the fixed order, after buildings', () => {
+  const r = MV.check(bytes(HEAD3 + ',"objects":[{"yaw":12.25,"type":840,"index":30},{"index":4,"type":974,"pos":[700.5,800]}],'
+    + '"buildings":[{"index":2,"type":940,"yaw":10}]}'));
+  assert.ok(r.ok, r.error);
+  assert.ok(r.text.includes('"format_version": 3,'));
+  assert.ok(r.text.includes('"buildings": [\n    { "index": 2, "type": 940, "yaw": 10 }\n  ],\n'
+    + '  "objects": [\n    { "index": 4, "type": 974, "pos": [700.5, 800] },\n    { "index": 30, "type": 840, "yaw": 12.25 }\n  ]'), r.text);
+  const again = MV.check(bytes(r.text));
+  assert.ok(again.ok && again.hash64 === r.hash64 && again.text === r.text);
+  assert.ok(MV.isMovableObjectType(840) && MV.isMovableObjectType(0) && MV.isMovableObjectType(0xfffe));
+  for (const t of [0x3a8, 0x3ac, 0x3ae, 0x3b0, 0x3b2, 0x4a0, 0xffff, -1, 840.5]) assert.equal(MV.isMovableObjectType(t), false, String(t));
+});
+
+test('objects: refused like the client', () => {
+  const bad = {
+    'objects in version 1': HEAD1 + ',"objects":[{"index":1,"type":840,"yaw":1}]}',
+    'objects in version 2': HEAD2 + ',"objects":[{"index":1,"type":840,"yaw":1}]}',
+    'base type': HEAD3 + ',"objects":[{"index":1,"type":936,"yaw":1}]}',
+    'building type': HEAD3 + ',"objects":[{"index":1,"type":946,"yaw":1}]}',
+    'start point type': HEAD3 + ',"objects":[{"index":1,"type":1184,"yaw":1}]}',
+    'end marker': HEAD3 + ',"objects":[{"index":1,"type":65535,"yaw":1}]}',
+    'no change': HEAD3 + ',"objects":[{"index":1,"type":840}]}',
+    'repeated index': HEAD3 + ',"objects":[{"index":1,"type":840,"yaw":1},{"index":1,"type":842,"yaw":2}]}',
+    'index also in buildings': HEAD3 + ',"buildings":[{"index":1,"type":940,"yaw":1}],"objects":[{"index":1,"type":840,"yaw":2}]}',
+    'unknown key': HEAD3 + ',"objects":[{"index":1,"type":840,"yaw":1,"y":0}]}',
+    '65 entries': HEAD3 + ',"objects":[' + Array.from({ length: 65 }, (_, i) => '{"index":' + i + ',"type":840,"yaw":' + i + '}').join(',') + ']}',
+  };
+  for (const [what, text] of Object.entries(bad)) assert.equal(MV.check(bytes(text)).ok, false, what);
+  assert.match(MV.check(bytes(bad['objects in version 2'])).error, /format_version 3/);
+});
+
+test('objects: validate needs version 3 and a movable type', () => {
+  const v = MV.emptyVariant();
+  Object.assign(v, { map: 3, name: 'n', license: 'CC0-1.0', format_version: 2 });
+  v.objects.push({ index: 5, type: 840, set: MV.SET.POS, x_cm: 100, z_cm: 200, yaw_cdeg: 0 });
+  assert.throws(() => MV.validate(v), /format_version below 3/);
+  v.format_version = 3;
+  assert.ok(MV.validate(v));
+  v.objects[0].type = 0x3b0;
+  assert.throws(() => MV.validate(v), /objects/);
+});
+
+test('preview: other objects only where the type stands and the flags are 0 (like the client)', () => {
+  const objs = [
+    { kind: 'base', index: 0, type: 0x3a8, flags: 0x8000, baseId: 0, x: 100000, z: 100000, yaw: 0 },
+    { kind: 'other', index: 1, type: 0x348, flags: 0, x: 300000, z: 300000, yaw: 0 },
+    { kind: 'other', index: 2, type: 0x348, flags: 1, x: 310000, z: 300000, yaw: 0 },
+    { kind: 'other', index: 3, type: 0x3e2, flags: 0x2004, x: 320000, z: 300000, yaw: 0 },
+  ];
+  const r = MV.check(bytes(HEAD3 + ',"objects":[{"index":1,"type":840,"pos":[1234.5,2345],"yaw":90},{"index":2,"type":840,"pos":[1,1]},'
+    + '{"index":3,"type":994,"pos":[1,1]},{"index":9,"type":840,"pos":[1,1]}]}'));
+  assert.ok(r.ok, r.error);
+  const st = {};
+  const out = MV.applyToObjects(r.variant, objs, st);
+  assert.equal(st.objects_set, 1);
+  assert.equal(st.objects_missing, 3);
+  assert.deepEqual(st.objectsMissing, [2, 3, 9]);
+  assert.equal(out[1].x, 123450); assert.equal(out[1].z, 234500);
+  assert.ok(Math.abs(out[1].yaw - Math.PI / 2) < 1e-6);
+  assert.equal(out[2].x, 310000); assert.equal(out[3].x, 320000);
 });

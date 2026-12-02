@@ -25,6 +25,8 @@ function doc(extra, omit) {
 const raw = (s) => 'RAW:' + s;
 // the same with format_version 2 (single buildings)
 const doc2 = (extra, omit) => doc(extra, omit).replace('"format_version": 1', '"format_version": 2');
+// and with format_version 3 (other map objects)
+const doc3 = (extra, omit) => doc(extra, omit).replace('"format_version": 1', '"format_version": 3');
 const blist = (entries) => raw('[' + entries.join(', ') + ']');
 const B = (s) => Buffer.from(s, 'utf8');
 // made-up local paths, split so the repository check does not take them for real ones
@@ -112,6 +114,25 @@ function cases() {
     ['bases', raw('[{"id": 2, "pos": [6000.5, 7000], "yaw": 90}]')],
   ]));
   add('v2_buildings_before_version', '{"buildings":[{"index":5,"type":946,"pos":[1,2]}],"license":"CC0-1.0","map":3,"name":"Order","game":"loc","format_version":2,"format":"steelbound-map-variant"}');
+
+  // format_version 3: other map objects (scenery, obstacles)
+  add('v3_objects_empty_list', doc3([['objects', raw('[]')]]));
+  add('v3_no_new_fields', doc3([['match', raw('{"time_limit_s": 600}')]]));
+  add('v3_objects_example', doc3([['objects', blist(['{"yaw": 12.25, "type": 840, "index": 30}', '{"index": 4, "type": 974, "pos": [700.5, 800]}'])]]));
+  add('v3_objects_sorted_on_write', doc3([['objects', blist(['{"index": 900, "type": 806, "yaw": 1}', '{"index": 12, "type": 1000, "pos": [5, 6]}', '{"index": 899, "type": 862, "pos": [7, 8], "yaw": 9}', '{"index": 0, "type": 0, "yaw": 0}'])]]));
+  add('v3_object_bounds', doc3([['objects', blist(['{"index": 0, "type": 0, "pos": [0, 14000]}', '{"index": 4095, "type": 65534, "pos": [14000.00, 0.0]}'])]]));
+  add('v3_object_types_near_reserved', doc3([['objects', blist(['{"index": 1, "type": 935, "yaw": 1}', '{"index": 2, "type": 937, "yaw": 2}', '{"index": 3, "type": 939, "yaw": 3}', '{"index": 4, "type": 941, "yaw": 4}', '{"index": 5, "type": 948, "yaw": 5}', '{"index": 6, "type": 1183, "yaw": 6}', '{"index": 7, "type": 1185, "yaw": 7}'])]]));
+  add('v3_object_yaw_normalised', doc3([['objects', blist(['{"index": 1, "type": 840, "yaw": -90}', '{"index": 2, "type": 840, "yaw": 720.5}', '{"index": 3, "type": 840, "yaw": -0.004}'])]]));
+  add('v3_object_pos_round', doc3([['objects', blist(['{"index": 1, "type": 842, "pos": [100.125, 100.124]}', '{"index": 2, "type": 842, "pos": [13999.995, 0.005]}'])]]));
+  add('v3_objects_64', doc3([['objects', blist(Array.from({ length: 64 }, (_, i) => '{"index": ' + (i * 63) + ', "type": ' + (800 + 2 * i) + ', "yaw": ' + i * 5.5 + '}'))]]));
+  add('v3_objects_and_buildings', doc3([
+    ['author', 'tester'], ['modes', ['conquest', 'battle_royal']],
+    ['objects', blist(['{"index": 41, "type": 840, "pos": [6200, 7300], "yaw": 45}'])],
+    ['buildings', blist(['{"index": 40, "type": 944, "pos": [6100, 7100], "yaw": 180}'])],
+    ['bases', raw('[{"id": 2, "pos": [6000.5, 7000], "yaw": 90}]')],
+  ]));
+  add('v3_buildings_only', doc3([['buildings', blist(['{"index": 2, "type": 940, "yaw": 10}'])]]));
+  add('v3_objects_before_version', '{"objects":[{"index":5,"type":840,"pos":[1,2]}],"license":"CC0-1.0","map":3,"name":"Order","game":"loc","format_version":3,"format":"steelbound-map-variant"}');
 
   // ---- invalid: JSON
   add('empty', '');
@@ -267,6 +288,39 @@ function cases() {
   add('buildings_null', doc2([['buildings', raw('null')]]));
   add('buildings_65', doc2([['buildings', blist(Array.from({ length: 65 }, (_, i) => '{"index": ' + i + ', "type": 944, "yaw": ' + i + '}'))]]));
   add('buildings_duplicate_key', doc2([['buildings', raw('[]')], ['buildings', raw('[]')]]));
+
+  // ---- invalid: other map objects
+  const o1 = (e) => doc3([['objects', blist([e])]]);
+  add('v1_objects', doc([['objects', blist(['{"index": 1, "type": 840, "yaw": 1}'])]]));
+  add('v2_objects', doc2([['objects', blist(['{"index": 1, "type": 840, "yaw": 1}'])]]));
+  add('v2_objects_empty_list', doc2([['objects', raw('[]')]]));
+  add('v4_objects', doc([['objects', blist(['{"index": 1, "type": 840, "yaw": 1}'])]]).replace('"format_version": 1', '"format_version": 4'));
+  add('object_type_base', o1('{"index": 1, "type": 936, "yaw": 1}'));
+  add('object_type_building_940', o1('{"index": 1, "type": 940, "yaw": 1}'));
+  add('object_type_building_946', o1('{"index": 1, "type": 946, "pos": [1, 1]}'));
+  add('object_type_start', o1('{"index": 1, "type": 1184, "yaw": 1}'));
+  add('object_type_end', o1('{"index": 1, "type": 65535, "yaw": 1}'));
+  add('object_type_big', o1('{"index": 1, "type": 65536, "yaw": 1}'));
+  add('object_type_negative', o1('{"index": 1, "type": -2, "yaw": 1}'));
+  add('object_type_decimal', o1('{"index": 1, "type": 840.5, "yaw": 1}'));
+  add('object_type_string', o1('{"index": 1, "type": "840", "yaw": 1}'));
+  add('object_type_missing', o1('{"index": 1, "yaw": 1}'));
+  add('object_index_missing', o1('{"type": 840, "yaw": 1}'));
+  add('object_index_4096', o1('{"index": 4096, "type": 840, "yaw": 1}'));
+  add('object_no_change', o1('{"index": 1, "type": 840}'));
+  add('object_index_repeated', doc3([['objects', blist(['{"index": 1, "type": 840, "yaw": 1}', '{"index": 1, "type": 842, "yaw": 2}'])]]));
+  add('object_index_in_buildings', doc3([['buildings', blist(['{"index": 7, "type": 940, "yaw": 1}'])], ['objects', blist(['{"index": 7, "type": 840, "yaw": 2}'])]]));
+  add('object_index_in_buildings_reverse', doc3([['objects', blist(['{"index": 7, "type": 840, "yaw": 2}'])], ['buildings', blist(['{"index": 7, "type": 940, "yaw": 1}'])]]));
+  add('object_pos_too_far', o1('{"index": 1, "type": 840, "pos": [14000.01, 5]}'));
+  add('object_pos_3', o1('{"index": 1, "type": 840, "pos": [1, 2, 3]}'));
+  add('object_yaw_too_big', o1('{"index": 1, "type": 840, "yaw": 36000.01}'));
+  add('object_unknown_key', o1('{"index": 1, "type": 840, "yaw": 1, "side": 0}'));
+  add('object_key_y', o1('{"index": 1, "type": 840, "pos": [1, 2], "y": 3}'));
+  add('object_not_object', doc3([['objects', raw('[5]')]]));
+  add('objects_not_list', doc3([['objects', raw('{}')]]));
+  add('objects_null', doc3([['objects', raw('null')]]));
+  add('objects_65', doc3([['objects', blist(Array.from({ length: 65 }, (_, i) => '{"index": ' + i + ', "type": 840, "yaw": ' + i + '}'))]]));
+  add('objects_duplicate_key', doc3([['objects', raw('[]')], ['objects', raw('[]')]]));
   return c;
 }
 
