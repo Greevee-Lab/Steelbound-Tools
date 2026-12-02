@@ -10,6 +10,10 @@
 //                                 280 x 280 heights in cm, 50 m per cell)
 //   media/BumpData/mapNNrgb.tga   overview image of map NN (ground colours,
 //                                 280 x 280, one pixel per 50 m cell)
+//   media/bin/ATARI.bin           collision shapes; each map object names its
+//                                 own entry, so buildings, bases and other
+//                                 objects show at their real size (footprint
+//                                 and height) instead of placeholders
 //
 // The table places below are those of the one supported release (the World
 // disc, the same release the Steelbound client patches). The program file is
@@ -40,6 +44,18 @@
   const GRID = 280, CELL_CM = 5000;
   const GND_SIZE = GRID * GRID * 4 * 3;
   const TGA_MAX_SIDE = 2048;
+  // Collision shapes (media/bin/ATARI.bin), read the way the game reads them (see README, "Real sizes"):
+  // a "BIN0" archive (u32 'BIN0', u32 count, count x {u32 offset, u32 size}); a map object names its entry at +8
+  // (0xFFFF = no collision). An entry: +0 i32 radius of the bounding sphere (cm), +4 u32 number of parts (map
+  // objects: 1, the shape is in the object's own frame), +0x10 u32 offset (from +0x10) of a box tree. A node of the
+  // tree (0x20 bytes): i32 centre x/y/z (cm), u16 half size x/y/z (cm), +0x12 i16 "has children" (first child
+  // follows at +0x20), +0x18 i32 offset to the next sibling (0 = last). Turned like the object: x' = x cos + z sin,
+  // z' = -x sin + z cos with the object's heading (the same turn the top view uses).
+  const ATARI_PATH = 'media/bin/ATARI.bin';
+  const BIN0_MAGIC = 0x304e4942;  // 'BIN0'
+  const NO_SHAPE = 0xffff;
+  const ATARI_MAX_ENTRIES = 4096, ATARI_MAX_ENTRY = 1 << 20, ATARI_MAX_NODES = 4096, ATARI_MAX_DEPTH = 16, ATARI_NODE = 0x20;
+  const SHAPE_MAX_CM = 2000000;   // 20 km - anything larger is not a shape
 
   const u16 = (b, o) => b[o] | (b[o + 1] << 8);
   const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
@@ -104,7 +120,7 @@
       const flags = u32(e, 0x2c);
       const o = {
         index: i, type, x: f32(e, 0x0c), y: f32(e, 0x10), z: f32(e, 0x14), yaw: f32(e, 0x1c),
-        baseId: u16(e, 0x26), side: e[0x28], strengthByte: e[0x29], flags,
+        baseId: u16(e, 0x26), side: e[0x28], strengthByte: e[0x29], flags, atari: u16(e, 8),
       };
       if (!Number.isFinite(o.x) || !Number.isFinite(o.z) || !Number.isFinite(o.yaw)) throw new GameDataError('Map ' + map + ': object ' + i + ' has no valid position.');
       o.kind = type === TYPE_BASE && (flags & FLAG_BASE) ? 'base' : PART_TYPES.indexOf(type) >= 0 ? 'part' : type === TYPE_START ? 'start' : 'other';
@@ -176,6 +192,72 @@
     return { w, h, rgba };
   }
 
+  // ------------------------------------------------------------------ collision shapes
+  // BIN0 archive -> {count, entry(i) -> Uint8Array|null} or null
+  function parseBin0(b) {
+    if (!b || b.length < 8 || u32(b, 0) !== BIN0_MAGIC) return null;
+    const count = u32(b, 4);
+    if (count < 1 || count > ATARI_MAX_ENTRIES || 8 + count * 8 > b.length) return null;
+    return {
+      count,
+      entry(i) {
+        if (!Number.isInteger(i) || i < 0 || i >= count) return null;
+        const off = u32(b, 8 + 8 * i), size = u32(b, 12 + 8 * i);
+        if (size < 0x14 || size > ATARI_MAX_ENTRY || off + size > b.length) return null;
+        return b.subarray(off, off + size);
+      },
+    };
+  }
+
+  // One collision entry -> {radius, boxes: [{cx, cy, cz, hx, hy, hz}] (the top level of the tree, object frame, cm),
+  // min: [x, y, z], max: [x, y, z] (all nodes)} or null if it is not a single-part shape or breaks a rule.
+  function parseAtari(e) {
+    if (!e || e.length < 0x14) return null;
+    const radius = i32(e, 0), parts = u32(e, 4);
+    if (parts !== 1 || radius <= 0 || radius > SHAPE_MAX_CM) return null;
+    const rel = u32(e, 0x10);
+    if (rel > e.length) return null;
+    const boxes = [], min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    const stack = [[0x10 + rel, 0]];
+    let nodes = 0;
+    while (stack.length) {
+      let [p, depth] = stack.pop();
+      for (;;) {
+        if (++nodes > ATARI_MAX_NODES || depth > ATARI_MAX_DEPTH || p < 0x14 || (p & 3) || p + ATARI_NODE > e.length) return null;
+        const c = [i32(e, p), i32(e, p + 4), i32(e, p + 8)], h = [u16(e, p + 12), u16(e, p + 14), u16(e, p + 16)];
+        for (let k = 0; k < 3; k++) {
+          if (Math.abs(c[k]) > SHAPE_MAX_CM) return null;
+          min[k] = Math.min(min[k], c[k] - h[k]); max[k] = Math.max(max[k], c[k] + h[k]);
+        }
+        if (depth === 0) boxes.push({ cx: c[0], cy: c[1], cz: c[2], hx: h[0], hy: h[1], hz: h[2] });
+        const kids = (e[p + 0x12] | (e[p + 0x13] << 8)) !== 0, sib = i32(e, p + 0x18);
+        if (kids) stack.push([p + ATARI_NODE, depth + 1]);
+        if (sib === 0) break;
+        if (sib < 0 || (sib & 3)) return null;
+        p += sib;
+      }
+    }
+    if (!boxes.length) return null;
+    return { radius, boxes, min, max };
+  }
+
+  // Shapes of a game: reads ATARI.bin once; shapeOf(index) -> shape|null (parsed on first use)
+  async function gameShapes(game) {
+    if (game.shapes !== undefined) return game.shapes;
+    const bin = parseBin0(await game.source.read(ATARI_PATH));
+    if (!bin) { game.shapes = null; return null; }
+    const cache = new Map();
+    game.shapes = {
+      count: bin.count,
+      shapeOf(i) {
+        if (i === NO_SHAPE) return null;
+        if (!cache.has(i)) cache.set(i, parseAtari(bin.entry(i)));
+        return cache.get(i);
+      },
+    };
+    return game.shapes;
+  }
+
   // Height in cm at x/z (cm), bilinear between cell corners; 0 without ground data
   function heightAt(ground, x, z) {
     if (!ground) return 0;
@@ -199,20 +281,23 @@
     return { xbe, source, maps: new Map() };
   }
 
-  // -> {map, bases:[...], parts:[...], others:[...], starts|null, startsEnabled, ctc, ground|null, mapImage|null}
+  // -> {map, bases:[...], parts:[...], others:[...], starts|null, startsEnabled, ctc, ground|null, mapImage|null,
+  //     shapes: true when ATARI.bin was read}; every object gets shape (parseAtari) or null
   async function loadMap(game, map) {
     if (game.maps.has(map)) return game.maps.get(map);
     const objs = readObjects(game.xbe, map);
     const bases = objs.filter((o) => o.kind === 'base').map((o) => Object.assign(o, { strength: strengthOf(o.strengthByte) }));
     const parts = objs.filter((o) => o.kind === 'part');
     const others = objs.filter((o) => o.kind === 'other');
+    const shapes = await gameShapes(game);
+    for (const o of objs) o.shape = shapes ? shapes.shapeOf(o.atari) : null;
     const rst = parseRstart(await game.source.read('media/StgData/rstart' + two(map) + '.rst'));
     const ground = parseGround(await game.source.read('media/BumpData/map' + two(map) + '.gnd'));
     const mapImage = parseTga(await game.source.read('media/BumpData/map' + two(map) + 'rgb.tga'));
     const m = {
       map, objects: objs, bases, parts, others,
       starts: rst ? rst.starts : null, startsEnabled: rst ? rst.enabled : false,
-      ctc: readCtc(game.xbe, map), ground, mapImage,
+      ctc: readCtc(game.xbe, map), ground, mapImage, shapes: !!shapes,
     };
     game.maps.set(map, m);
     return m;
@@ -253,7 +338,9 @@
   const api = {
     LOC_TITLE_ID, CHECK_CALLS, T_MAP_OBJECTS, T_CTC_HOME0, T_CTC_HOME1, T_CTC_SIDES, CTC_SIDES_PER_MAP, MAPS, OBJ_SIZE,
     TYPE_END, TYPE_BASE, FLAG_BASE, PART_TYPES, TYPE_START, RSTART_SIZE, GRID, CELL_CM, GND_SIZE, TGA_MAX_SIDE, GameDataError,
+    ATARI_PATH, BIN0_MAGIC, NO_SHAPE, ATARI_NODE, ATARI_MAX_NODES,
     parseXbe, recognise, readObjects, readCtc, parseRstart, parseGround, parseTga, heightAt, strengthOf, openGame, loadMap,
+    parseBin0, parseAtari, gameShapes,
     imageSource, folderSource,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;

@@ -1,7 +1,7 @@
 # Steelbound Map Editor
 
-Make your own layout of a **Line of Contact** map: move and turn the bases and
-single buildings, change the side and strength of the bases, place the Battle
+Make your own layout of a **Line of Contact** map: move and turn the bases,
+single buildings and other objects (scenery, obstacles), change the side and strength of the bases, place the Battle
 Royal start points, pick the
 home bases for Capture the Container and set the time limit. The editor saves
 your changes as a small **map variant** file (`.sbmv.json`) that Steelbound
@@ -25,7 +25,7 @@ state; switch between *Top view*, *Both* and *3D* at the top right.
 
 | What | How |
 |---|---|
-| Select | Click a base or start point, in either view or in the lists on the left; zoom in to click a single building |
+| Select | Click a base or start point, in either view or in the lists on the left; zoom in to click a single building or object |
 | Move | Drag it. The buildings of a base (everything within 300 m) move and turn with it |
 | Turn | <kbd>Q</kbd> / <kbd>E</kbd> by 15° (<kbd>Shift</kbd>: 1°), or the heading field |
 | Exact place | X / Z fields on the right (metres) |
@@ -62,6 +62,32 @@ If a file names a building that your copy has not at that place (another
 release of the game or another map), the editor marks it as *missing* and the
 game skips it – nothing else is changed.
 
+## Other objects
+
+Zoomed in, the views also show the map's other objects – scenery and obstacles
+such as rocks, walls or trees – in grey. Click one to move or turn it like a
+building; the panel names it **Object #index (type)**. The game puts a moved
+object back on the ground when the mission starts. A few objects keep their own
+height in the game (drawn darker); the editor shows them but cannot move them,
+because the game would leave them floating or buried. **Reset** (panel or list
+*Other objects*) puts an object back to its original place. A variant can change
+up to 64 other objects.
+
+## Real sizes
+
+Buildings, bases and objects are drawn with their **real footprint and height**
+in both views. The editor reads them from the collision shapes in your copy
+(`media/bin/ATARI.bin`) – the boxes the game itself uses for hits and
+collisions – while it runs; nothing of it is saved or put into a variant file.
+An L-shaped wall therefore shows up as two boxes. Items without a collision
+shape, or with a shape made of several moving parts, are drawn with a dashed
+stand-in size, and the panel says so.
+
+When you move or turn something so that its footprint overlaps another one
+(and did not in the original), both are outlined in red and the panel and the
+file check name them. This is **only a hint**: the game allows overlaps, and
+some of them are intended (a building on a base's own area, for example).
+
 ## Map image
 
 The top view shows the map's own overview image from your copy
@@ -84,9 +110,8 @@ viewer the file looks upside down compared to the top view, because there
 north is at the bottom.)
 
 The 3D view is simplified: the ground comes from your copy's height data (a
-flat plane with a grid on maps without it); bases, buildings and start points
-are simple shapes. The shapes have fixed sizes – the maps store positions, not
-the size of the buildings.
+flat plane with a grid on maps without it); bases, buildings and objects are
+boxes of their real size (see *Real sizes*), start points simple markers.
 
 ## Saving and sharing
 
@@ -113,10 +138,11 @@ modes it lists.
 ## Format
 
 The format is `steelbound-map-variant`, specified by the Steelbound project.
-The editor reads versions 1 and 2 and saves version 2 only when the variant
-changes single buildings (`buildings`); every other variant stays version 1,
-so files saved before keep their checksum. A Steelbound release that knows
-only version 1 refuses a file with single buildings. The editor's command line
+The editor reads versions 1 to 3. It saves version 3 only when the variant
+moves other objects (`objects`), version 2 when it changes single buildings
+(`buildings`) but no objects; every other variant stays version 1, so files
+saved before keep their checksum. A Steelbound release that knows only an older
+version refuses a file that needs a newer one. The editor's command line
 check gives the same answer as the game:
 
 ```

@@ -9,8 +9,9 @@
   const LD = typeof module === 'object' && module.exports ? require('../core/locdata.js') : globalThis.SBME.locdata;
   const { SET } = MV;
 
-  // Simplified shapes: the map tables hold no sizes (those are in the 3D models,
-  // which the editor does not read). Sizes in metres [width, height, depth].
+  // Real sizes come from the collision shapes of your own copy (locdata: ATARI.bin, one shape per object, boxes in
+  // the object's frame). Where an object has no collision shape (or the file is missing) the editor falls back to
+  // these simplified shapes, drawn as "size unknown". Sizes in metres [width, height, depth].
   const SHAPES = {
     base: { r: 22, h: 18 },
     part: { 0x3ac: [14, 10, 14], 0x3ae: [24, 12, 18], 0x3b0: [10, 28, 10], 0x3b2: [30, 6, 10] },
@@ -22,7 +23,63 @@
   const findStart = (v, id) => v.starts.find((e) => e.id === id) || null;
 
   const findBuilding = (v, index) => (v.buildings || []).find((e) => e.index === index) || null;
-  const sceneObjects = (md) => md.bases.concat(md.parts).map((o) => ({ kind: o.kind, index: o.index, baseId: o.baseId, type: o.type, x: o.x, z: o.z, yaw: o.yaw, side: o.side, strength: o.strength, src: o }));
+  const findObject = (v, index) => (v.objects || []).find((e) => e.index === index) || null;
+  const sceneObjects = (md) => md.bases.concat(md.parts, md.others || []).map((o) => ({ kind: o.kind, index: o.index, baseId: o.baseId, type: o.type, flags: o.flags, x: o.x, z: o.z, yaw: o.yaw, side: o.side, strength: o.strength, src: o }));
+
+  // ---------------------------------------------------------------- footprints (cm, object frame -> world)
+  // boxes of a display item: [{cx, cy, cz, hx, hy, hz}] in the object's frame; exact = from the game's shape
+  const shapeBoxes = (shape) => shape.boxes.map((b) => ({ cx: b.cx, cy: b.cy, cz: b.cz, hx: b.hx, hy: b.hy, hz: b.hz }));
+  const placeholderBox = (size) => [{ cx: 0, cy: size[1] * 50, cz: 0, hx: size[0] * 50, hy: size[1] * 50, hz: size[2] * 50 }];
+  // outer radius of the footprint around the object's origin (for a quick distance test)
+  const reach = (boxes) => boxes.reduce((r, b) => Math.max(r, Math.hypot(b.cx, b.cz) + Math.hypot(b.hx, b.hz)), 0);
+  // world rectangles at x/z/yaw: centre, unit axes u (local x) and w (local z), half sizes. Same turn as the game:
+  // x' = x cos + z sin, z' = -x sin + z cos.
+  function worldRects(boxes, x, z, yaw) {
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    return boxes.map((b) => ({ x: x + b.cx * c + b.cz * s, z: z - b.cx * s + b.cz * c, ux: c, uz: -s, wx: s, wz: c, hx: b.hx, hz: b.hz }));
+  }
+  const OVERLAP_SLACK_CM = 10; // touching walls do not count
+  function rectsOverlap(a, b) {
+    const ha = [Math.max(0, a.hx - OVERLAP_SLACK_CM), Math.max(0, a.hz - OVERLAP_SLACK_CM)];
+    const hb = [Math.max(0, b.hx - OVERLAP_SLACK_CM), Math.max(0, b.hz - OVERLAP_SLACK_CM)];
+    if (!(ha[0] && ha[1] && hb[0] && hb[1])) return false; // a flat wall or plate without area: no footprint
+    const dx = b.x - a.x, dz = b.z - a.z;
+    for (const [nx, nz] of [[a.ux, a.uz], [a.wx, a.wz], [b.ux, b.uz], [b.wx, b.wz]]) {
+      const ra = ha[0] * Math.abs(a.ux * nx + a.uz * nz) + ha[1] * Math.abs(a.wx * nx + a.wz * nz);
+      const rb = hb[0] * Math.abs(b.ux * nx + b.uz * nz) + hb[1] * Math.abs(b.wx * nx + b.wz * nz);
+      if (Math.abs(dx * nx + dz * nz) >= ra + rb) return false;
+    }
+    return true;
+  }
+  // do two items (with exact shapes) overlap when standing at pa / pb ({x, z, yaw})?
+  function footprintsOverlap(A, pa, B, pb) {
+    if (Math.hypot(pa.x - pb.x, pa.z - pb.z) >= A.reach + B.reach) return false;
+    const ra = worldRects(A.boxes, pa.x, pa.z, pa.yaw), rb = worldRects(B.boxes, pb.x, pb.z, pb.yaw);
+    return ra.some((a) => rb.some((b) => rectsOverlap(a, b)));
+  }
+  const nowAt = (o) => ({ x: o.x, z: o.z, yaw: o.yaw });
+  const origAt = (o) => ({ x: o.ox, z: o.oz, yaw: o.oyaw });
+  // New overlaps of the moved or turned items with anything standing on the map (only items with a real shape).
+  // An overlap that the original layout already has is not reported. Only a hint: the game does not check it.
+  function findOverlaps(d) {
+    const all = d.bases.map((o) => ['base', o]).concat(d.parts.map((o) => ['building', o]), d.others.map((o) => ['object', o]))
+      .filter(([, o]) => o.exact);
+    const changed = all.filter(([, o]) => o.x !== o.ox || o.z !== o.oz || o.yaw !== o.oyaw);
+    const out = [], seen = new Set();
+    for (const [ka, A] of changed) {
+      for (const [kb, B] of all) {
+        if (A === B) continue;
+        const key = ka < kb || (ka === kb && A.id < B.id) ? ka + A.id + '|' + kb + B.id : kb + B.id + '|' + ka + A.id;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (!footprintsOverlap(A, nowAt(A), B, nowAt(B))) continue;
+        if (footprintsOverlap(A, origAt(A), B, origAt(B))) continue;
+        out.push({ a: { kind: ka, id: A.id }, b: { kind: kb, id: B.id } });
+        A.overlap = true; B.overlap = true;
+      }
+    }
+    return out;
+  }
 
   // Display state for one map and one rule mode (0 conquest, 1 battle royal, 2 capture the container)
   function display(md, v, mode) {
@@ -31,13 +88,19 @@
     const st = {};
     const moved = applies ? MV.applyToObjects(v, objs, st) : objs;
     const ctcSide = (id) => (md.ctc && id < md.ctc.sides.length ? md.ctc.sides[id] : null);
-    const bases = [], parts = [];
+    const bases = [], parts = [], others = [];
     for (const o of moved) {
-      if (o.kind === 'part') {
-        parts.push({
+      if (o.kind === 'part' || o.kind === 'other') {
+        const shape = o.src.shape;
+        const size = shape ? [(shape.max[0] - shape.min[0]) / 100, (shape.max[1] - shape.min[1]) / 100, (shape.max[2] - shape.min[2]) / 100]
+          : (SHAPES.part[o.type] || SHAPES.partDefault);
+        const boxes = shape ? shapeBoxes(shape) : placeholderBox(size);
+        const item = {
           id: o.index, index: o.index, type: o.type, x: o.x, z: o.z, yaw: o.yaw, moved: !!o.moved, changed: o.single || 0,
-          ox: o.src.x, oz: o.src.z, size: SHAPES.part[o.type] || SHAPES.partDefault,
-        });
+          ox: o.src.x, oz: o.src.z, oyaw: o.src.yaw, size, boxes, exact: !!shape, reach: reach(boxes),
+        };
+        if (o.kind === 'part') parts.push(item);
+        else { item.movable = o.flags === 0 && MV.isMovableObjectType(o.type); others.push(item); }
         continue;
       }
       const e = applies ? findBase(v, o.baseId) : null;
@@ -49,6 +112,7 @@
         strength: e && (e.set & SET.STRENGTH) ? e.strength : orig.strength, origStrength: orig.strength,
         ox: orig.x, oz: orig.z, oyaw: orig.yaw,
         changed: e ? e.set : 0,
+        boxes: orig.shape ? shapeBoxes(orig.shape) : [], exact: !!orig.shape, reach: orig.shape ? reach(shapeBoxes(orig.shape)) : 0,
       });
     }
     const starts = [];
@@ -63,17 +127,20 @@
     const home = applies && v.ctc_home ? v.ctc_home.slice() : orighome;
     const missing = applies ? v.bases.filter((e) => !md.bases.some((b) => b.baseId === e.id)).map((e) => e.id) : [];
     const startsMissing = applies && v.starts.length && !(md.starts && md.startsEnabled);
-    return {
+    const d = {
       map: md.map, mode, applies, applyInMode: applies && !!(v.modes & MODE_BIT[mode]),
-      bases, parts, starts: mode === 1 ? starts : [], allStarts: starts, ctcHome: mode === 2 ? home : null, origHome: orighome,
+      bases, parts, others, starts: mode === 1 ? starts : [], allStarts: starts, ctcHome: mode === 2 ? home : null, origHome: orighome,
       ground: md.ground, mapImage: md.mapImage || null, missing, startsMissing, buildingsMissing: applies ? st.missing : [],
+      objectsMissing: applies ? st.objectsMissing || [] : [], realSizes: !!md.shapes,
     };
+    d.overlaps = findOverlaps(d);
+    return d;
   }
 
   // The display item of a selection {kind: 'base'|'start'|'building', id}
   function itemOf(d, sel) {
     if (!sel) return null;
-    const list = sel.kind === 'base' ? d.bases : sel.kind === 'building' ? d.parts : d.allStarts;
+    const list = sel.kind === 'base' ? d.bases : sel.kind === 'building' ? d.parts : sel.kind === 'object' ? d.others : d.allStarts;
     return list.find((x) => x.id === sel.id) || null;
   }
 
@@ -82,16 +149,18 @@
     if (!e) { e = make(); list.push(e); }
     return e;
   }
-  // The editor writes format version 2 exactly when the variant has single buildings, else 1
-  // (files without buildings keep their checksum).
+  // The editor writes format version 3 exactly when the variant moves other objects, 2 when it has single buildings,
+  // else 1 (files without these keep their checksum).
   function syncVersion(v) {
     if (!v.buildings) v.buildings = [];
-    v.format_version = v.buildings.length ? 2 : MV.FORMAT_VERSION_BASE;
+    if (!v.objects) v.objects = [];
+    v.format_version = v.objects.length ? 3 : v.buildings.length ? 2 : MV.FORMAT_VERSION_BASE;
   }
   function prune(v) {
     v.bases = v.bases.filter((e) => e.set);
     v.starts = v.starts.filter((e) => e.set & (SET.POS | SET.YAW));
     v.buildings = (v.buildings || []).filter((e) => e.set & (SET.POS | SET.YAW));
+    v.objects = (v.objects || []).filter((e) => e.set & (SET.POS | SET.YAW));
     syncVersion(v);
   }
   const norm = (c) => { c = Math.round(c) % 36000; if (c < 0) c += 36000; return c; };
@@ -235,15 +304,71 @@
   function rotateBuilding(v, md, index, delta) { return setBuildingYaw(v, md, index, buildingYawCdeg(v, md, index) + delta); }
   function revertBuilding(v, index) { v.buildings = (v.buildings || []).filter((e) => e.index !== index); syncVersion(v); return ''; }
 
-  // Generic by selection {kind: 'base'|'start'|'building', id}
-  const pick = (sel, base, start, building) => (sel.kind === 'base' ? base : sel.kind === 'building' ? building : start);
+  // Other map objects (format version 3), by their index in the map's object table: scenery and obstacles the game
+  // puts back on the ground after the change (flags 0). Objects that keep their own height cannot move.
+  const tooManyObjects = 'A variant can move at most ' + MV.MAX_OBJECTS + ' other objects.';
+  const noObject = (index) => 'This map has no object #' + index + '.';
+  const fixedObject = (index) => 'Object #' + index + ' keeps its own height in the game (it is not put back on the ground), so it cannot be moved.';
+  function movableObject(md, index) {
+    const o = (md.others || []).find((x) => x.index === index);
+    if (!o) return { err: noObject(index) };
+    if (o.flags !== 0 || !MV.isMovableObjectType(o.type)) return { err: fixedObject(index) };
+    return { o };
+  }
+  function objectEntry(v, o) {
+    if (!v.objects) v.objects = [];
+    let e = findObject(v, o.index);
+    if (!e) {
+      if (v.objects.length >= MV.MAX_OBJECTS) return null;
+      e = { index: o.index, type: o.type, set: 0, x_cm: 0, z_cm: 0, yaw_cdeg: 0 };
+      v.objects.push(e);
+    }
+    e.type = o.type;
+    return e;
+  }
+  function moveObject(v, md, index, x, z) {
+    const r = movableObject(md, index);
+    if (r.err) return r.err;
+    const e = objectEntry(v, r.o);
+    if (!e) return tooManyObjects;
+    e.x_cm = clampCm(x); e.z_cm = clampCm(z);
+    if (e.x_cm === Math.round(r.o.x) && e.z_cm === Math.round(r.o.z)) e.set &= ~SET.POS; else e.set |= SET.POS;
+    prune(v);
+    return '';
+  }
+  function objectYawCdeg(v, md, index) {
+    const e = findObject(v, index);
+    if (e && (e.set & SET.YAW)) return e.yaw_cdeg;
+    const o = (md.others || []).find((x) => x.index === index);
+    return o ? MV.radToCdeg(o.yaw) : 0;
+  }
+  function setObjectYaw(v, md, index, cdeg) {
+    const r = movableObject(md, index);
+    if (r.err) return r.err;
+    const e = objectEntry(v, r.o);
+    if (!e) return tooManyObjects;
+    e.yaw_cdeg = norm(cdeg);
+    if (e.yaw_cdeg === MV.radToCdeg(r.o.yaw)) e.set &= ~SET.YAW; else e.set |= SET.YAW;
+    prune(v);
+    return '';
+  }
+  function rotateObject(v, md, index, delta) { return setObjectYaw(v, md, index, objectYawCdeg(v, md, index) + delta); }
+  function revertObject(v, index) { v.objects = (v.objects || []).filter((e) => e.index !== index); syncVersion(v); return ''; }
+
+  // Generic by selection {kind: 'base'|'start'|'building'|'object', id}
+  const pick = (sel, base, start, building, object) => (sel.kind === 'base' ? base : sel.kind === 'building' ? building : sel.kind === 'object' ? object : start);
   const edit = {
-    move: (v, md, sel, x, z) => pick(sel, moveBase, moveStart, moveBuilding)(v, md, sel.id, x, z),
-    rotate: (v, md, sel, d) => pick(sel, rotateBase, rotateStart, rotateBuilding)(v, md, sel.id, d),
-    setYaw: (v, md, sel, c) => pick(sel, setBaseYaw, setStartYaw, setBuildingYaw)(v, md, sel.id, c),
-    yaw: (v, md, sel) => pick(sel, baseYawCdeg, startYawCdeg, buildingYawCdeg)(v, md, sel.id),
-    revert: (v, sel) => pick(sel, revertBase, revertStart, revertBuilding)(v, sel.id),
+    move: (v, md, sel, x, z) => pick(sel, moveBase, moveStart, moveBuilding, moveObject)(v, md, sel.id, x, z),
+    rotate: (v, md, sel, d) => pick(sel, rotateBase, rotateStart, rotateBuilding, rotateObject)(v, md, sel.id, d),
+    setYaw: (v, md, sel, c) => pick(sel, setBaseYaw, setStartYaw, setBuildingYaw, setObjectYaw)(v, md, sel.id, c),
+    yaw: (v, md, sel) => pick(sel, baseYawCdeg, startYawCdeg, buildingYawCdeg, objectYawCdeg)(v, md, sel.id),
+    revert: (v, sel) => pick(sel, revertBase, revertStart, revertBuilding, revertObject)(v, sel.id),
   };
+  // A readable name of an item in messages
+  const itemName = (sel) => (sel.kind === 'base' ? 'base ' + sel.id : sel.kind === 'building' ? 'building #' + sel.id : sel.kind === 'object' ? 'object #' + sel.id : 'start point ' + sel.id);
+  // The overlaps that involve an item
+  const overlapsOf = (d, sel) => (d.overlaps || []).filter((p) => (p.a.kind === sel.kind && p.a.id === sel.id) || (p.b.kind === sel.kind && p.b.id === sel.id))
+    .map((p) => (p.a.kind === sel.kind && p.a.id === sel.id ? p.b : p.a));
 
   // Text of the variant without its version number (to see whether anything changed since the last save)
   function body(v) {
@@ -254,6 +379,8 @@
     SHAPES, MODE_BIT, display, itemOf, syncVersion, moveBase, setBaseYaw, rotateBase, baseYawCdeg, setBaseSide, setBaseStrength, revertBase,
     moveStart, setStartYaw, rotateStart, startYawCdeg, revertStart,
     moveBuilding, setBuildingYaw, rotateBuilding, buildingYawCdeg, revertBuilding, inheritedBuilding, edit, body,
+    moveObject, setObjectYaw, rotateObject, objectYawCdeg, revertObject, itemName, overlapsOf,
+    worldRects, rectsOverlap, footprintsOverlap, findOverlaps, OVERLAP_SLACK_CM,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else { globalThis.SBME = globalThis.SBME || {}; globalThis.SBME.scene = api; }

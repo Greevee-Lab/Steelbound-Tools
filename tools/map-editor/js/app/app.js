@@ -34,11 +34,11 @@
 
   // ------------------------------------------------------------------ views
   const cb = {
-    onSelect(sel) { state.sel = sel; update(); },
+    onSelect(sel) { state.sel = sel; state.moveMsg = ''; update(); },
     onMove(sel, x, z, phase) {
-      if (phase === 'end' || !state.md) return;
+      if (phase === 'end' || !state.md) { state.moveMsg = ''; return; }
       const msg = SC.edit.move(state.variant, state.md, sel, x, z);
-      if (msg) { toast(msg, true); return; }
+      if (msg) { if (msg !== state.moveMsg) toast(msg, true); state.moveMsg = msg; return; } // once per drag
       update();
     },
     onEyeMode(on) { $('btnEye').hidden = on; $('btnOrbit').hidden = !on; },
@@ -143,7 +143,7 @@
 
   function hasChanges() {
     const v = state.variant;
-    return v.bases.length > 0 || v.starts.length > 0 || v.buildings.length > 0 || !!v.ctc_home || !!v.time_limit_s;
+    return v.bases.length > 0 || v.starts.length > 0 || v.buildings.length > 0 || (v.objects || []).length > 0 || !!v.ctc_home || !!v.time_limit_s;
   }
 
   function readerFromFile(file) {
@@ -259,17 +259,32 @@
   const SIDE_NAME = (s) => (s === 0 ? 'side 0' : s === 1 ? 'side 1' : 'neutral');
 
   const buildingName = (index, type) => 'Building #' + index + ' (' + type + ')';
+  const objectName = (index, type) => 'Object #' + index + ' (' + type + ')';
   const SINGLE_NOTE = 'A building you moved or turned on its own keeps its own place and heading when its base moves.';
+  const sizeText = (item) => (item.exact
+    ? 'Real size ' + item.size.map((m) => (Math.round(m * 10) / 10).toFixed(1)).join(' × ') + ' m (width × height × depth, from your copy).'
+    : 'Size unknown (no collision shape in your copy) – drawn as a dashed stand-in.');
+  // the overlaps of the selected item, as a line of text (empty without)
+  function overlapText(d, sel) {
+    const list = SC.overlapsOf(d, sel);
+    if (!list.length) return '';
+    const names = list.slice(0, 6).map(SC.itemName).join(', ') + (list.length > 6 ? ' and ' + (list.length - 6) + ' more' : '');
+    return 'Overlaps ' + names + ' (footprint, not in the original). Only a hint – the game does not check it.';
+  }
 
   function updateSelPanel(d) {
     const sel = state.sel;
     const item = SC.itemOf(d, sel);
     $('selBody').hidden = !item;
     if (!item) { $('selTitle').textContent = 'Nothing selected'; return; }
-    const isBase = sel.kind === 'base', isBuilding = sel.kind === 'building';
-    $('selTitle').textContent = (isBase ? 'Base ' + sel.id : isBuilding ? buildingName(item.index, item.type) : 'Start point ' + sel.id) + (item.changed ? ' (changed)' : '');
-    $('pRevert').textContent = isBuilding ? 'Reset' : 'Back to original';
-    $('pRevert').title = isBuilding ? 'Remove the change of this building: it moves and turns with its base again' : 'Undo every change of this item';
+    const isBase = sel.kind === 'base', isBuilding = sel.kind === 'building', isObject = sel.kind === 'object';
+    $('selTitle').textContent = (isBase ? 'Base ' + sel.id : isBuilding ? buildingName(item.index, item.type) : isObject ? objectName(item.index, item.type) : 'Start point ' + sel.id) + (item.changed ? ' (changed)' : '');
+    $('pRevert').textContent = isBuilding || isObject ? 'Reset' : 'Back to original';
+    $('pRevert').title = isBuilding ? 'Remove the change of this building: it moves and turns with its base again' : isObject ? 'Remove the change of this object: it stands where it stands in the original' : 'Undo every change of this item';
+    const fixed = isObject && !item.movable;
+    for (const id of ['pX', 'pZ', 'pYaw', 'pRotL', 'pRotR', 'pRevert']) $(id).disabled = fixed;
+    $('pOverlap').textContent = overlapText(d, sel);
+    $('pOverlap').hidden = !$('pOverlap').textContent;
     const act = document.activeElement;
     const setNum = (id, v) => { if (act !== $(id)) $(id).value = String(v); };
     setNum('pX', Math.round(item.x / 100));
@@ -287,7 +302,11 @@
       $('pInfo').textContent = 'Buildings within ' + MV.PART_RADIUS_CM / 100 + ' m of the base move and turn with it. ' + SINGLE_NOTE;
     } else if (isBuilding) {
       const what = [(item.changed & MV.SET.POS) ? 'position' : '', (item.changed & MV.SET.YAW) ? 'heading' : ''].filter(Boolean).join(' and ');
-      $('pInfo').textContent = (item.changed ? 'Changed on its own (' + what + '). ' : 'Moves and turns with its base until you move or turn it here. ') + SINGLE_NOTE;
+      $('pInfo').textContent = (item.changed ? 'Changed on its own (' + what + '). ' : 'Moves and turns with its base until you move or turn it here. ') + SINGLE_NOTE + ' ' + sizeText(item);
+    } else if (isObject) {
+      $('pInfo').textContent = (item.movable
+        ? 'Scenery or obstacle. The game puts it back on the ground after the change. '
+        : 'This object keeps its own height in the game (it is not put back on the ground), so it cannot be moved. ') + sizeText(item);
     } else {
       $('pInfo').textContent = state.md.ground ? 'The height follows the ground of your copy.' : 'Without ground data the original height stays.';
     }
@@ -365,16 +384,33 @@
     }
     $('nBuildings').textContent = '(' + v.buildings.length + ' of ' + MV.MAX_BUILDINGS + ' changes)';
     $('buildingHint').hidden = v.buildings.length > 0;
+    // other objects: the moved ones, each with Reset
+    const ol = $('objectList');
+    ol.textContent = '';
+    for (const e of (v.objects || []).slice().sort((a, b) => a.index - b.index)) {
+      const missing = d.objectsMissing.indexOf(e.index) >= 0;
+      const li = document.createElement('li');
+      li.dataset.kind = 'object'; li.dataset.id = String(e.index);
+      li.className = (state.sel && state.sel.kind === 'object' && state.sel.id === e.index ? 'sel ' : '') + (missing ? 'missing' : 'changed');
+      li.innerHTML = '<span class="dot object"></span><span class="t"></span><span class="s muted small"></span><button class="reset">Reset</button>';
+      li.querySelector('.t').textContent = objectName(e.index, e.type);
+      li.querySelector('.s').textContent = missing ? 'missing' : '';
+      li.querySelector('.reset').title = 'Remove the change of object #' + e.index;
+      ol.appendChild(li);
+    }
+    $('nObjects').textContent = '(' + (v.objects || []).length + ' of ' + MV.MAX_OBJECTS + ' changes)';
+    $('objectHint').hidden = (v.objects || []).length > 0;
+    $('sizeHint').textContent = d.realSizes ? 'Buildings and objects show their real size from your copy.' : 'No collision shapes found in your copy: buildings are drawn with stand-in sizes.';
   }
-  for (const id of ['baseList', 'startList', 'buildingList']) {
+  for (const id of ['baseList', 'startList', 'buildingList', 'objectList']) {
     $(id).addEventListener('click', (e) => {
       const li = e.target.closest('li');
       if (!li) return;
       const sel = { kind: li.dataset.kind, id: Number(li.dataset.id) };
-      if (e.target.closest('.reset')) { SC.revertBuilding(state.variant, sel.id); update(); return; }
+      if (e.target.closest('.reset')) { if (sel.kind === 'object') SC.revertObject(state.variant, sel.id); else SC.revertBuilding(state.variant, sel.id); update(); return; }
       if (sel.kind === 'start' && state.mode !== 1) { state.mode = 1; $('modeSel').value = '1'; }
       const it = SC.itemOf(SC.display(state.md, state.variant, state.mode), sel);
-      if (!it) { toast('No building of that type at this place in your copy; the game skips this change.', true); return; }
+      if (!it) { toast('No ' + (sel.kind === 'object' ? 'object' : 'building') + ' of that type at this place in your copy; the game skips this change.', true); return; }
       state.sel = sel;
       v2.focus(it.x, it.z); v3.focus(it.x, it.z);
       update();
@@ -389,6 +425,8 @@
     if (d.missing.length) notes.push('Not on this map (the game skips them): base ' + d.missing.join(', ') + '.');
     if (d.startsMissing) notes.push('This map has no Battle Royal start file; start point changes are skipped.');
     if (d.buildingsMissing.length) notes.push('No building of that type at this place in your copy (the game skips them): building #' + d.buildingsMissing.join(', #') + '.');
+    if ((d.objectsMissing || []).length) notes.push('No movable object of that type at this place in your copy (the game skips them): object #' + d.objectsMissing.join(', #') + '.');
+    if ((d.overlaps || []).length) notes.push('Hint: ' + d.overlaps.length + ' new overlap' + (d.overlaps.length > 1 ? 's' : '') + ' of footprints (' + d.overlaps.slice(0, 4).map((p) => SC.itemName(p.a) + ' / ' + SC.itemName(p.b)).join(', ') + (d.overlaps.length > 4 ? ', …' : '') + '). The game allows it; check it in the views.');
     let text = null;
     if (!v.name.trim() || !v.license) {
       box.className = 'small warn';
@@ -400,7 +438,7 @@
         text = c.text;
         box.className = 'small ok';
         box.textContent = 'OK – checksum ' + c.hash64 + ' · format version ' + v.format_version + ' · ' + v.bases.length + ' bases, ' + v.starts.length + ' start points' +
-          (v.buildings.length ? ', ' + v.buildings.length + ' buildings' : '') +
+          (v.buildings.length ? ', ' + v.buildings.length + ' buildings' : '') + ((v.objects || []).length ? ', ' + v.objects.length + ' objects' : '') +
           (v.ctc_home ? ', container homes' : '') + (v.time_limit_s ? ', time limit' : '') + '.';
         $('btnSave').disabled = false;
       } catch (e) {
@@ -477,7 +515,7 @@
   // ------------------------------------------------------------------ update
   function update() {
     SC.syncVersion(state.variant); // version 2 exactly when there are single buildings
-    if (!state.md) { updateCheck({ missing: [], startsMissing: false, buildingsMissing: [] }); return; }
+    if (!state.md) { updateCheck({ missing: [], startsMissing: false, buildingsMissing: [], objectsMissing: [], overlaps: [] }); return; }
     const d = SC.display(state.md, state.variant, state.mode);
     if (state.sel && !SC.itemOf(d, state.sel)) state.sel = null;
     v2.set(d, state.sel);

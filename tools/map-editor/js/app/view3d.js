@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // view3d.js - simplified 3D preview with three.js: the ground from your own
 // copy's height data (a flat plane with a grid without it), optionally painted
-// with the map image of your copy, bases and their
-// buildings as simple shapes, start points and container home bases as
-// markers. Free orbit camera and a walker's eye height; bases, buildings and
-// start points can be picked and dragged, in sync with the top view.
+// with the map image of your copy, bases, their buildings and the other map
+// objects at their real size (the boxes of your copy's collision shapes; dashed
+// grey stand-ins where a size is unknown), start points and container home
+// bases as markers. Free orbit camera and a walker's eye height; bases,
+// buildings, movable objects and start points can be picked and dragged, in
+// sync with the top view.
 //
 // Axes: three.js x = map x, y = height, z = -(map z), so north (+z on the map)
 // is "forward" for a camera in the south; all in metres.
@@ -208,13 +210,9 @@
       const d = this.d;
       const selColor = 0xe0bd63;
       for (const p of d.parts) {
-        const m = new T.Mesh(this.geo.box, this.mat(p.changed ? 0xf0883c : p.moved ? 0xd9c27a : 0xb8bec6));
-        m.scale.set(p.size[0], p.size[1], p.size[2]);
-        m.position.set(p.x / 100, this.groundY(p.x, p.z) + p.size[1] / 2, -p.z / 100);
-        m.rotation.y = -p.yaw;
-        m.userData.sel = { kind: 'building', id: p.id };
-        g.add(m);
-        this.pick.push(m);
+        const color = p.overlap ? 0xff4d4d : p.changed ? 0xf0883c : p.moved ? 0xd9c27a : 0xb8bec6;
+        const grp = this.boxGroup(p, p.exact ? this.mat(color) : this.mat(color, { transparent: true, opacity: 0.45 }), { kind: 'building', id: p.id });
+        g.add(grp);
         if (this.sel && this.sel.kind === 'building' && this.sel.id === p.id) {
           const ring = new T.Mesh(this.geo.ring, this.mat(selColor, { emissive: 0x6b5520 }));
           ring.position.set(p.x / 100, this.groundY(p.x, p.z) + 1, -p.z / 100);
@@ -222,9 +220,11 @@
           g.add(ring);
         }
       }
+      this.addOthers(d.others || [], selColor);
       const H = SC.SHAPES.base.h;
       for (const b of d.bases) {
         const y = this.groundY(b.x, b.z);
+        if (b.exact) g.add(this.boxGroup(b, this.mat(b.overlap ? 0xff4d4d : new T.Color(V2.sideColor(b.side)).lerp(new T.Color(0x9aa0a6), 0.55).getHex()), { kind: 'base', id: b.id }));
         const grp = new T.Group();
         grp.position.set(b.x / 100, y, -b.z / 100);
         grp.rotation.y = -b.yaw;
@@ -292,6 +292,57 @@
       }
       this.render();
     }
+    // the boxes of an item (object frame, cm) as one group at its place; every box picks the item
+    boxGroup(o, material, sel) {
+      const grp = new T.Group();
+      grp.position.set(o.x / 100, this.groundY(o.x, o.z), -o.z / 100);
+      grp.rotation.y = -o.yaw;
+      for (const b of o.boxes) {
+        const m = new T.Mesh(this.geo.box, material);
+        m.scale.set(Math.max(0.2, b.hx / 50), Math.max(0.2, b.hy / 50), Math.max(0.2, b.hz / 50));
+        m.position.set(b.cx / 100, b.cy / 100, -b.cz / 100);
+        m.userData.sel = sel;
+        grp.add(m);
+        this.pick.push(m);
+      }
+      return grp;
+    }
+    // other map objects: one instanced mesh of all their boxes (picked per instance)
+    addOthers(others, selColor) {
+      let n = 0;
+      for (const o of others) n += o.boxes.length;
+      if (!n) return;
+      const im = new T.InstancedMesh(this.geo.box, new T.MeshLambertMaterial({ color: 0xffffff }), n);
+      const dummy = new T.Object3D(), col = new T.Color();
+      const sels = [];
+      let i = 0;
+      for (const o of others) {
+        const c = Math.cos(o.yaw), s = Math.sin(o.yaw), y0 = this.groundY(o.x, o.z);
+        col.setHex(o.overlap ? 0xff4d4d : o.changed ? 0xf0883c : o.movable ? 0x8f969e : 0x5d6268);
+        if (!o.exact) col.multiplyScalar(0.6);
+        for (const b of o.boxes) {
+          dummy.position.set((o.x + b.cx * c + b.cz * s) / 100, y0 + b.cy / 100, -(o.z - b.cx * s + b.cz * c) / 100);
+          dummy.rotation.set(0, -o.yaw, 0);
+          dummy.scale.set(Math.max(0.2, b.hx / 50), Math.max(0.2, b.hy / 50), Math.max(0.2, b.hz / 50));
+          dummy.updateMatrix();
+          im.setMatrixAt(i, dummy.matrix);
+          im.setColorAt(i, col);
+          sels.push({ kind: 'object', id: o.id });
+          i++;
+        }
+        if (this.sel && this.sel.kind === 'object' && this.sel.id === o.id) {
+          const ring = new T.Mesh(this.geo.ring, this.mat(selColor, { emissive: 0x6b5520 }));
+          ring.position.set(o.x / 100, y0 + 1, -o.z / 100);
+          ring.scale.setScalar(Math.max(0.3, o.reach / 3800));
+          this.objGroup.add(ring);
+        }
+      }
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.userData.sels = sels;
+      this.objGroup.add(im);
+      this.pick.push(im);
+    }
     // camera
     placeCamera() {
       if (this.eye) {
@@ -344,13 +395,15 @@
     orbitAt(xcm, zcm) {
       this.eye = null;
       this.autoOrbit = false;
-      if (xcm !== undefined) { this.orbit.tx = xcm / 100; this.orbit.tz = -zcm / 100; this.orbit.dist = Math.min(this.orbit.dist, 2500); }
+      if (xcm !== undefined) { this.aimAt(xcm, zcm); this.orbit.dist = Math.min(this.orbit.dist, 2500); }
       this.render();
     }
-    focus(xcm, zcm) { if (!this.eye) { this.autoOrbit = false; this.orbit.tx = xcm / 100; this.orbit.tz = -zcm / 100; this.render(); } }
+    // orbit target on the ground at a place (cm): up close on hills the camera stays above that ground
+    aimAt(xcm, zcm) { this.orbit.tx = xcm / 100; this.orbit.tz = -zcm / 100; this.orbit.ty = this.groundY(xcm, zcm); }
+    focus(xcm, zcm) { if (!this.eye) { this.autoOrbit = false; this.aimAt(xcm, zcm); this.render(); } }
     // display item of a selection {kind: 'base'|'start'|'building', id}
     item(sel) {
-      const list = sel.kind === 'base' ? this.d.bases : sel.kind === 'building' ? this.d.parts : this.d.starts;
+      const list = sel.kind === 'base' ? this.d.bases : sel.kind === 'building' ? this.d.parts : sel.kind === 'object' ? this.d.others : this.d.starts;
       return list.find((x) => x.id === sel.id) || null;
     }
     // screen position of an item (tests)
@@ -361,8 +414,13 @@
       this.scaleMarkers();
       this.cam.updateMatrixWorld();
       const k = this.markerScale();
-      const y = kind === 'base' ? this.groundY(o.x, o.z) + k * SC.SHAPES.base.h / 2 : kind === 'building' ? this.groundY(o.x, o.z) + o.size[1] / 2 : this.groundY(o.x, o.z) + 6 * k;
-      const v = new T.Vector3(o.x / 100, y, -o.z / 100).project(this.cam);
+      let px = o.x, pz = o.z, y;
+      if ((kind === 'building' || kind === 'object') && o.boxes.length) { // the middle of its first box (an L-shaped wall has none at its origin)
+        const bx = o.boxes[0], c = Math.cos(o.yaw), s = Math.sin(o.yaw);
+        px = o.x + bx.cx * c + bx.cz * s; pz = o.z - bx.cx * s + bx.cz * c;
+        y = this.groundY(o.x, o.z) + bx.cy / 100;
+      } else y = kind === 'base' ? this.groundY(o.x, o.z) + k * SC.SHAPES.base.h / 2 : this.groundY(o.x, o.z) + 6 * k;
+      const v = new T.Vector3(px / 100, y, -pz / 100).project(this.cam);
       return { x: (v.x + 1) / 2 * this.w, y: (1 - v.y) / 2 * this.h };
     }
     // input
@@ -379,7 +437,7 @@
         this.ray.setFromCamera(new T.Vector2(p.nx, p.ny), this.cam);
         const hit = this.ray.intersectObjects(this.pick, false)[0];
         if (hit) {
-          const sel = hit.object.userData.sel;
+          const sel = hit.object.userData.sel || (hit.object.userData.sels && hit.object.userData.sels[hit.instanceId]);
           this.cb.onSelect(sel);
           const o = this.item(sel);
           const plane = new T.Plane(new T.Vector3(0, 1, 0), -this.groundY(o.x, o.z));

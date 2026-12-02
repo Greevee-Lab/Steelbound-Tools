@@ -241,3 +241,55 @@ test('map image: loaded with the map at run time, any spelling, missing is fine'
   const d = SC.display(m0, MV.emptyVariant(), 0);
   assert.equal(d.mapImage, m0.mapImage);
 });
+
+// ---------------------------------------------------------------- real sizes and other objects
+test('collision shapes: read from ATARI.bin by the index each object names; buildings, bases and objects get real sizes', async () => {
+  const g = await openSynthetic();
+  const m0 = await LD.loadMap(g, 0);
+  assert.equal(m0.shapes, true);
+  const byType = (t) => m0.parts.find((p) => p.type === t);
+  assert.deepEqual(byType(0x3ae).shape.min, [-1000, 0, -1500]);
+  assert.deepEqual(byType(0x3ae).shape.max, [1000, 800, 1500]);
+  assert.equal(byType(0x3ac).shape.boxes.length, 2, 'top level only (the child box is inside its parent)');
+  assert.equal(byType(0x3b2).shape, null, 'no collision shape -> null');
+  assert.deepEqual(m0.bases[0].shape.boxes, [{ cx: -1500, cy: 1000, cz: -1500, hx: 1000, hy: 1000, hz: 1000 }]);
+  assert.deepEqual(m0.others.map((o) => [o.index, o.type, o.flags, !!o.shape]), [[28, 0x3ce, 0, false], [29, 0x348, 0, true], [30, 0x348, 1, true], [31, 0x350, 0, false]]);
+  const none = await openSynthetic({ noShapes: true });
+  const n0 = await LD.loadMap(none, 0);
+  assert.equal(n0.shapes, false);
+  assert.ok(n0.objects.every((o) => o.shape === null), 'without ATARI.bin every object has no shape');
+});
+
+test('collision shapes: damaged or unusual entries are refused (no shape, no crash)', () => {
+  const good = SG.atariBin();
+  const bin = LD.parseBin0(new Uint8Array(good));
+  assert.equal(bin.count, SG.SHAPES.length);
+  assert.equal(bin.entry(-1), null); assert.equal(bin.entry(bin.count), null); assert.equal(bin.entry(1.5), null);
+  assert.equal(LD.parseBin0(null), null);
+  assert.equal(LD.parseBin0(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), null, 'not BIN0');
+  const head = Buffer.from(good.subarray(0, 8)); head.writeUInt32LE(0x10000, 4);
+  assert.equal(LD.parseBin0(new Uint8Array(head)), null, 'count beyond the file');
+  const entry = (i) => Buffer.from(bin.entry(i));
+  assert.ok(LD.parseAtari(entry(1)));
+  assert.equal(LD.parseAtari(entry(5)), null, 'more than one part: frames of the parts unknown');
+  const mut = (i, f) => { const e = entry(i); f(e); return LD.parseAtari(new Uint8Array(e)); };
+  assert.equal(mut(1, (e) => e.writeInt32LE(0, 0)), null, 'radius 0');
+  assert.equal(mut(1, (e) => e.writeUInt32LE(0x7fff0000, 0x10)), null, 'tree outside');
+  assert.equal(mut(1, (e) => e.writeUInt32LE(6, 0x10)), null, 'tree not aligned');
+  assert.equal(mut(1, (e) => e.writeInt32LE(-0x20, 0x18 + 0x18)), null, 'sibling backwards (loop)');
+  assert.equal(mut(1, (e) => e.writeInt32LE(0x20, 0x18 + 0x18)), null, 'sibling beyond the end');
+  assert.equal(mut(1, (e) => e.writeInt16LE(1, 0x18 + 0x12)), null, 'child beyond the end');
+  assert.equal(mut(1, (e) => e.writeInt32LE(3000000, 0x18)), null, 'centre 30 km away');
+  // a chain of children deeper than the limit, and more nodes than the limit
+  const deep = (n, kids) => {
+    const nodes = [];
+    for (let k = 0; k < n; k++) { const b = Buffer.alloc(LD.ATARI_NODE); b.writeUInt16LE(100, 12); b.writeUInt16LE(100, 14); b.writeUInt16LE(100, 16); if (kids && k < n - 1) b.writeInt16LE(1, 0x12); if (!kids && k < n - 1) b.writeInt32LE(LD.ATARI_NODE, 0x18); nodes.push(b); }
+    const h = Buffer.alloc(0x18); h.writeInt32LE(500, 0); h.writeUInt32LE(1, 4); h.writeUInt32LE(8, 0x10);
+    return new Uint8Array(Buffer.concat([h].concat(nodes)));
+  };
+  assert.ok(LD.parseAtari(deep(10, true)));
+  assert.equal(LD.parseAtari(deep(40, true)), null, 'too deep');
+  assert.ok(LD.parseAtari(deep(100, false)));
+  assert.equal(LD.parseAtari(deep(LD.ATARI_MAX_NODES + 1, false)), null, 'too many nodes');
+});
+

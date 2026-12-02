@@ -3,7 +3,8 @@
 // window, no focus change), driven through the DevTools protocol on the
 // loopback interface: self-made game image -> pick map -> drag and turn bases
 // in the top view and in the 3D view -> start points, sides, strength,
-// container homes, time limit -> save -> read back with the format core.
+// container homes, time limit -> single buildings -> real sizes, other objects
+// and the overlap hint -> save -> read back with the format core.
 //
 // usage: node tests/e2e/run-e2e.js <out-folder> [image]
 //   CHROME=<path to chrome.exe or msedge.exe> to pick the browser.
@@ -402,8 +403,8 @@ async function main() {
       { b12: [after12.x, after12.z], b11moved: after11.moved, info });
     await shot('shot_building_top.png');
     // 3D: same positions; pick and drag another building there
-    // every building mesh of the 3D view stands where the top view draws that building
-    const same3d = await ev('(() => { const ms = SBME.app.v3.pick.filter((m) => m.userData.sel.kind === "building"), ps = SBME.app.v2.d.parts; return ms.length === ps.length && ms.every((m) => { const p = ps.find((x) => x.index === m.userData.sel.id); return Math.abs(m.position.x - p.x / 100) < 1e-6 && Math.abs(m.position.z + p.z / 100) < 1e-6 && Math.abs(m.rotation.y + p.yaw) < 1e-6; }); })()');
+    // every building of the 3D view (a group of its boxes) stands where the top view draws that building
+    const same3d = await ev('(() => { const ms = SBME.app.v3.pick.filter((m) => m.userData.sel && m.userData.sel.kind === "building"), ps = SBME.app.v2.d.parts; const ids = new Set(ms.map((m) => m.userData.sel.id)); return ids.size === ps.length && ms.every((m) => { const p = ps.find((x) => x.index === m.userData.sel.id), g = m.parent; return Math.abs(g.position.x - p.x / 100) < 1e-6 && Math.abs(g.position.z + p.z / 100) < 1e-6 && Math.abs(g.rotation.y + p.yaw) < 1e-6; }); })()');
     await ev('(() => { const v3 = SBME.app.v3, p = SBME.app.v2.d.parts.find((x) => x.index === 11); v3.orbitAt(p.x, p.z); v3.orbit.dist = 320; v3.orbit.phi = 1.1; v3.render(); })()');
     await sleep(300);
     const q11 = await ev('JSON.stringify(SBME.app.v3.screenOf("building", 11))').then(JSON.parse);
@@ -442,6 +443,68 @@ async function main() {
     await ev('document.getElementById("pRevert").click()');
     v = await variant();
     step('Reset in the panel: the building follows its base again, the file goes back to version 1', v.buildings.length === 0 && v.format_version === 1 && /format version 1/.test(await ev('document.getElementById("check").textContent')), { version: v.format_version });
+
+    // ---- real sizes, other objects (format version 3), overlap hint
+    const sizes = await ev('JSON.stringify({ real: SBME.app.v2.d.realSizes, p12: SBME.app.v2.d.parts.find((p) => p.index === 12), p14: SBME.app.v2.d.parts.find((p) => p.index === 14), hint: document.getElementById("sizeHint").textContent })').then(JSON.parse);
+    step('real sizes: buildings show the size of their collision shape (20 x 8 x 30 m), a building without one a dashed stand-in',
+      sizes.real && JSON.stringify(sizes.p12.size) === '[20,8,30]' && sizes.p12.exact && !sizes.p14.exact && /real size/i.test(sizes.hint), { p12: sizes.p12.size, p14: sizes.p14.exact, hint: sizes.hint });
+    const OBJ = 29, FIXED = 30;
+    const objAt = await ev('JSON.stringify(SBME.app.state.md.others.find((o) => o.index === ' + OBJ + '))').then(JSON.parse);
+    await ev('(() => { const v = SBME.app.v2; v.scale = 1.2; v.focus(' + objAt.x + ', ' + objAt.z + '); })()');
+    await sleep(200);
+    const po = await ev('JSON.stringify(SBME.app.v2.screenOf("object", ' + OBJ + '))').then(JSON.parse);
+    await clickOn('view2d', po);
+    const pickedO = await ev('JSON.stringify({ sel: SBME.app.state.sel, title: document.getElementById("selTitle").textContent, info: document.getElementById("pInfo").textContent, x: document.getElementById("pX").disabled })').then(JSON.parse);
+    step('top view zoomed in: a click picks an other object, panel shows "Object #29 (840)", its real size and that the game grounds it',
+      pickedO.sel && pickedO.sel.kind === 'object' && pickedO.sel.id === OBJ && pickedO.title === 'Object #29 (840)' && /16\.0 × 4\.0 × 16\.0 m/.test(pickedO.info) && /back on the ground/.test(pickedO.info) && !pickedO.x, pickedO);
+    await shot('shot_object_top.png');
+    await dragOn('view2d', po, { x: po.x + 48, y: po.y + 24 });
+    await key('e');
+    v = await variant();
+    const eo = (v.objects || []).find((e) => e.index === OBJ);
+    step('drag + E: the object gets its own entry (position and heading), format version 3',
+      !!eo && eo.type === 0x348 && eo.set === (MV.SET.POS | MV.SET.YAW) && Math.abs(eo.x_cm - (objAt.x + 4000)) <= 300 && Math.abs(eo.z_cm - (objAt.z - 2000)) <= 300 && eo.yaw_cdeg === 1500 && v.format_version === 3,
+      { entry: eo, version: v.format_version });
+    // a fixed object (keeps its own height in the game): picked, but nothing can change it
+    const pf = await ev('JSON.stringify(SBME.app.v2.screenOf("object", ' + FIXED + '))').then(JSON.parse);
+    await clickOn('view2d', pf);
+    await dragOn('view2d', pf, { x: pf.x + 30, y: pf.y });
+    const fixed = await ev('JSON.stringify({ sel: SBME.app.state.sel, info: document.getElementById("pInfo").textContent, x: document.getElementById("pX").disabled, n: SBME.app.state.variant.objects.length })').then(JSON.parse);
+    step('an object that keeps its own height: picked, fields off, a drag changes nothing',
+      fixed.sel && fixed.sel.id === FIXED && fixed.x && /cannot be moved/.test(fixed.info) && fixed.n === 1, fixed);
+    // overlap hint: put the object onto building #12 with the panel fields
+    await ev('(() => { SBME.app.state.sel = { kind: "object", id: ' + OBJ + ' }; SBME.app.update(); })()');
+    const at12o = await part(12);
+    await setValue('pX', String(Math.round(at12o.x / 100)));
+    await setValue('pZ', String(Math.round(at12o.z / 100)));
+    const ov = await ev('JSON.stringify({ text: document.getElementById("pOverlap").textContent, hidden: document.getElementById("pOverlap").hidden, check: document.getElementById("check").textContent, n: SBME.app.v2.d.overlaps.length, red: SBME.app.v2.d.parts.find((p) => p.index === 12).overlap })').then(JSON.parse);
+    step('overlap hint: the moved object over building #12 is named in the panel and in the file check, both drawn red; only a hint',
+      !ov.hidden && /building #12/.test(ov.text) && /only a hint/i.test(ov.text) && /new overlap/.test(ov.check) && ov.n >= 1 && ov.red && /^OK/.test(ov.check), ov);
+    await shot('shot_overlap_top.png');
+    // 3D: the objects are one instanced mesh at the same places; a click there picks the object
+    await sleep(300);
+    const inst = await ev('(() => { const im = SBME.app.v3.pick.find((m) => m.isInstancedMesh); const d = SBME.app.v3.d; return JSON.stringify({ n: im && im.count, boxes: d.others.reduce((a, o) => a + o.boxes.length, 0), sels: im && im.userData.sels.length }); })()').then(JSON.parse);
+    await ev('(() => { const o = SBME.app.state.md.others.find((x) => x.index === ' + FIXED + '); SBME.app.state.sel = null; SBME.app.update(); SBME.app.v3.focus(o.x, o.z); })()');
+    await ev('(() => { SBME.app.v3.orbit.dist = 160; SBME.app.v3.render(); })()');
+    await sleep(300);
+    const q29 = await ev('JSON.stringify(SBME.app.v3.screenOf("object", ' + FIXED + '))').then(JSON.parse);
+    await clickOn('view3d', q29);
+    const sel3o = await ev('JSON.stringify(SBME.app.state.sel)').then(JSON.parse);
+    step('3D view: other objects as one instanced mesh (one box per instance); a click picks the object',
+      inst.n === inst.boxes && inst.sels === inst.boxes && sel3o && sel3o.kind === 'object' && sel3o.id === FIXED, { inst, sel: sel3o, at: q29 });
+    await shot('shot_object_3d.png');
+    // save version 3 and read it back with the game's rules
+    await setValue('fName', 'Synthetic objects', 'input');
+    await ev('document.getElementById("btnSave").click()');
+    const fo = await waitDownload(/\.sbmv\.json$/);
+    const to = fs.readFileSync(fo, 'utf8');
+    const ro = MV.check(new Uint8Array(fs.readFileSync(fo)));
+    step('save: format version 3, objects in the canonical form, valid for the game rules',
+      ro.ok && ro.text === to && to.includes('"format_version": 3,') && to.includes(',\n  "objects": [\n    { "index": 29, "type": 840, "pos": [') && ro.variant.objects.length === 1, { hash64: ro.hash64, error: ro.error });
+    fs.copyFileSync(fo, path.join(OUT, 'objects.sbmv.json'));
+    await ev('document.querySelector(\'#objectList li[data-id="29"] .reset\').click()');
+    v = await variant();
+    step('Reset in the list: the object stands in its original place again, the file goes back to version 1', v.objects.length === 0 && v.format_version === 1, { version: v.format_version });
 
     // ---- eye height, map without ground
     await ev('document.querySelector(\'#baseList li[data-id="1"]\').click()');

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // view2d.js - top view of a map on a canvas: the map image of your copy and/or
 // the ground height as shaded relief (or a plain grid without either), the
-// bases with their buildings, the Battle Royal start points and the Capture the
-// Container home bases.
+// bases with their buildings, the other map objects (scenery, obstacles), the
+// Battle Royal start points and the Capture the Container home bases. Buildings
+// and objects show their real footprint from your copy's collision shapes;
+// without one they are drawn dashed ("size unknown").
 // North (+z) is up, x grows to the right; a heading of 0 points up and turns
 // clockwise, like a compass.
 (function () {
   'use strict';
   const WORLD_M = 14000;
-  const COLORS = { side: ['#4f8fd6', '#d65b52', '#b9b9a0'], start: '#5fb36b', sel: '#e0bd63', home: ['#59c3c3', '#c36bc3'], part: '#c9ced6', partMoved: '#e0bd63', partSingle: '#f0883c' };
+  const COLORS = { side: ['#4f8fd6', '#d65b52', '#b9b9a0'], start: '#5fb36b', sel: '#e0bd63', home: ['#59c3c3', '#c36bc3'], part: '#c9ced6', partMoved: '#e0bd63', partSingle: '#f0883c', other: '#8f969e', otherFixed: '#5d6268', overlap: '#ff4d4d' };
 
   function sideColor(s) { return COLORS.side[s === 0 || s === 1 ? s : 2]; }
 
@@ -47,6 +49,29 @@
 
   const BG_MODES = ['map', 'relief', 'both'];
   const PICK_PARTS_SCALE = 0.35; // px per m
+  const SHOW_OTHERS_SCALE = 0.1;  // other objects are drawn from this zoom on (px per m)
+
+  // Draw the boxes of an item (object frame, cm) at its place: filled; dashed when the size is unknown; red outline
+  // for a new overlap. k = px per cm.
+  function drawBoxes(ctx, o, k, fill, alpha) {
+    ctx.fillStyle = fill;
+    for (const b of o.boxes) {
+      const w = Math.max(1.5, 2 * b.hx * k), l = Math.max(1.5, 2 * b.hz * k);
+      const x = b.cx * k - w / 2, y = -b.cz * k - l / 2;
+      if (o.exact === false) {
+        ctx.globalAlpha = alpha * 0.45; ctx.fillRect(x, y, w, l);
+        ctx.globalAlpha = alpha; ctx.setLineDash([3, 3]); ctx.strokeStyle = fill; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, l); ctx.setLineDash([]);
+      } else { ctx.globalAlpha = alpha; ctx.fillRect(x, y, w, l); }
+      if (o.overlap) { ctx.globalAlpha = 1; ctx.strokeStyle = COLORS.overlap; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, l); }
+    }
+    ctx.globalAlpha = 1;
+  }
+  // Is the screen offset (dx, dy) from the item's place inside one of its boxes (+ slack px)?
+  function insideBoxes(o, dx, dy, k, slack) {
+    const c = Math.cos(o.yaw), s = Math.sin(o.yaw);
+    const lx = dx * c + dy * s, ly = -dx * s + dy * c; // screen frame of the item (y down = -z)
+    return o.boxes.some((b) => Math.abs(lx - b.cx * k) <= Math.max(0.75, b.hx * k) + slack && Math.abs(ly + b.cz * k) <= Math.max(0.75, b.hz * k) + slack);
+  }
 
   class View2D {
     constructor(canvas, cb) {
@@ -112,13 +137,18 @@
     // screen position of an item (for tests and the 3D sync)
     screenOf(kind, id) {
       const o = this.item({ kind, id });
-      return o ? { x: this.sx(o.x), y: this.sy(o.z) } : null;
+      if (!o) return null;
+      if ((kind === 'building' || kind === 'object') && o.boxes.length) { // the middle of its first box
+        const bx = o.boxes[0], c = Math.cos(o.yaw), s = Math.sin(o.yaw);
+        return { x: this.sx(o.x + bx.cx * c + bx.cz * s), y: this.sy(o.z - bx.cx * s + bx.cz * c) };
+      }
+      return { x: this.sx(o.x), y: this.sy(o.z) };
     }
     // single buildings can be picked from this zoom on (a 14 m building is then at least 5 px wide)
     partsPickable() { return this.scale >= PICK_PARTS_SCALE; }
-    // display item of a selection {kind: 'base'|'start'|'building', id}
+    // display item of a selection {kind: 'base'|'start'|'building'|'object', id}
     item(sel) {
-      const list = sel.kind === 'base' ? this.d.bases : sel.kind === 'building' ? this.d.parts : this.d.starts;
+      const list = sel.kind === 'base' ? this.d.bases : sel.kind === 'building' ? this.d.parts : sel.kind === 'object' ? this.d.others : this.d.starts;
       return list.find((x) => x.id === sel.id) || null;
     }
     render() {
@@ -161,10 +191,33 @@
       // buildings: moved with the base, or on their own (single building change); zoomed in far enough to pick
       // them, they are drawn over the bases (what you see is what a click picks)
       const partsOnTop = this.partsPickable();
+      if (this.scale >= SHOW_OTHERS_SCALE || (this.sel && this.sel.kind === 'object')) this.drawOthers();
       if (!partsOnTop) this.drawParts(px);
       this.drawBases(px);
       if (partsOnTop) this.drawParts(px);
       this.drawStarts();
+    }
+    drawOthers() {
+      const ctx = this.ctx, d = this.d, k = this.scale / 100;
+      for (const o of d.others || []) {
+        const isSel = this.sel && this.sel.kind === 'object' && this.sel.id === o.id;
+        if (o.changed & 1) {
+          ctx.save(); ctx.setLineDash([3, 3]); ctx.strokeStyle = 'rgba(240,136,60,0.6)';
+          ctx.beginPath(); ctx.moveTo(this.sx(o.ox), this.sy(o.oz)); ctx.lineTo(this.sx(o.x), this.sy(o.z)); ctx.stroke();
+          ctx.restore();
+        }
+        ctx.save();
+        ctx.translate(this.sx(o.x), this.sy(o.z));
+        ctx.rotate(o.yaw);
+        drawBoxes(ctx, o, k, o.changed ? COLORS.partSingle : o.movable ? COLORS.other : COLORS.otherFixed, 0.8);
+        if (isSel) {
+          const m = Math.max(8, o.reach * k) + 3;
+          ctx.lineWidth = 2.5; ctx.strokeStyle = COLORS.sel; ctx.setLineDash([]);
+          ctx.strokeRect(-m, -m, 2 * m, 2 * m);
+          ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -m - 6); ctx.stroke(); // heading
+        }
+        ctx.restore();
+      }
     }
     drawParts(px) {
       const ctx = this.ctx, d = this.d;
@@ -180,14 +233,10 @@
         ctx.save();
         ctx.translate(this.sx(p.x), this.sy(p.z));
         ctx.rotate(p.yaw);
-        ctx.fillStyle = p.changed ? COLORS.partSingle : p.moved ? COLORS.partMoved : COLORS.part;
-        ctx.globalAlpha = 0.85;
-        const w = px(p.size[0]), l = px(p.size[2]);
-        ctx.fillRect(-w / 2, -l / 2, w, l);
-        ctx.globalAlpha = 1;
+        drawBoxes(ctx, p, this.scale / 100, p.changed ? COLORS.partSingle : p.moved ? COLORS.partMoved : COLORS.part, 0.85);
         if (isSel) {
-          ctx.lineWidth = 2.5; ctx.strokeStyle = COLORS.sel;
-          const m = Math.max(w, l, 8) / 2 + 3;
+          ctx.lineWidth = 2.5; ctx.strokeStyle = COLORS.sel; ctx.setLineDash([]);
+          const m = Math.max(px(p.size[0]), px(p.size[2]), p.reach * this.scale / 50, 8) / 2 + 3;
           ctx.strokeRect(-m, -m, 2 * m, 2 * m);
           ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -m - 6); ctx.stroke(); // heading
         }
@@ -204,6 +253,15 @@
         ctx.strokeStyle = 'rgba(255,255,255,0.55)';
         ctx.beginPath(); ctx.arc(this.sx(b.ox), this.sy(b.oz), Math.max(7, px(60)), 0, Math.PI * 2); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(this.sx(b.ox), this.sy(b.oz)); ctx.lineTo(this.sx(b.x), this.sy(b.z)); ctx.stroke();
+        ctx.restore();
+      }
+      // the base's own structure (real footprint) under its marker
+      for (const b of d.bases) {
+        if (!b.exact) continue;
+        ctx.save();
+        ctx.translate(this.sx(b.x), this.sy(b.z));
+        ctx.rotate(b.yaw);
+        drawBoxes(ctx, b, this.scale / 100, sideColor(b.side), 0.45);
         ctx.restore();
       }
       const home = d.ctcHome;
@@ -263,17 +321,19 @@
       for (const s of d.starts) consider('start', s.id, s, 14);
       for (const b of d.bases) consider('base', b.id, b, Math.max(8, 60 * this.scale) + 4);
       if ((best && best.kind === 'start') || !this.partsPickable()) return best;
-      // buildings (drawn over the bases when pickable): inside the turned footprint, 3 px of slack
+      // buildings (drawn over the bases when pickable), then other objects: inside a turned box, 3 px of slack
+      const k = this.scale / 100;
       let pb = null, pd = Infinity;
       for (const p of d.parts) {
         const dx = px - this.sx(p.x), dy = py - this.sy(p.z);
-        const c = Math.cos(p.yaw), s = Math.sin(p.yaw);
-        const lx = dx * c + dy * s, ly = -dx * s + dy * c;
-        if (Math.abs(lx) <= p.size[0] * this.scale / 2 + 3 && Math.abs(ly) <= p.size[2] * this.scale / 2 + 3 && dx * dx + dy * dy < pd) {
-          pd = dx * dx + dy * dy; pb = { kind: 'building', id: p.id };
-        }
+        if (dx * dx + dy * dy < pd && insideBoxes(p, dx, dy, k, 3)) { pd = dx * dx + dy * dy; pb = { kind: 'building', id: p.id }; }
       }
-      return pb || best;
+      if (pb) return pb;
+      for (const o of d.others || []) {
+        const dx = px - this.sx(o.x), dy = py - this.sy(o.z);
+        if (dx * dx + dy * dy < pd && insideBoxes(o, dx, dy, k, 3)) { pd = dx * dx + dy * dy; pb = { kind: 'object', id: o.id }; }
+      }
+      return best || pb;
     }
     pos(e) { const r = this.c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
     down(e) {
@@ -321,7 +381,7 @@
     }
   }
 
-  const api = { View2D, COLORS, sideColor, WORLD_M, BG_MODES, PICK_PARTS_SCALE };
+  const api = { View2D, COLORS, sideColor, WORLD_M, BG_MODES, PICK_PARTS_SCALE, SHOW_OTHERS_SCALE };
   globalThis.SBME = globalThis.SBME || {};
   globalThis.SBME.view2d = api;
 })();

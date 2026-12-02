@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // synthetic-game.js - a tiny self-made "Line of Contact" for the Map Editor
 // tests: a program file with made-up map tables at the places the editor reads,
-// made-up start point files, made-up ground (smooth hills from sine waves) and
-// made-up map images (four coloured quarters),
+// made-up start point files, made-up ground (smooth hills from sine waves),
+// made-up map images (four coloured quarters) and made-up collision shapes
+// (simple boxes in an archive laid out like the game's),
 // packed into a small Xbox disc image (XDVDFS). No game data: every number is
 // invented here; only the layout rules the editor looks for are the same.
 //
@@ -26,6 +27,7 @@ function obj(type, xm, zm, yaw, extra) {
   const b = Buffer.alloc(LD.OBJ_SIZE);
   b.writeUInt16LE(0x0101, 0);
   b.writeUInt16LE(type, 2);
+  b.writeUInt16LE(extra && extra.atari !== undefined ? extra.atari : 0xffff, 8); // collision shape (0xFFFF = none)
   b.writeFloatLE(xm * 100, 0x0c);
   b.writeFloatLE(0, 0x10);
   b.writeFloatLE(zm * 100, 0x14);
@@ -37,20 +39,74 @@ function obj(type, xm, zm, yaw, extra) {
   return b;
 }
 
+// Made-up collision shapes (cm, object frame): [radius, parts, top-level boxes [cx, cy, cz, hx, hy, hz, child?]]
+const SHAPES = [
+  [700, 1, [[0, 150, -400, 500, 150, 20, true], [480, 150, 0, 20, 150, 400]]], // 0: wall corner (L), first box with a child
+  [1900, 1, [[0, 400, 0, 1000, 400, 1500]]],                                 // 1: hangar 20 x 8 x 30 m
+  [3000, 1, [[0, 1500, 0, 600, 1500, 600]]],                                 // 2: tower 12 x 30 x 12 m
+  [1200, 1, [[0, 200, 0, 800, 200, 800]]],                                   // 3: rock 16 x 4 x 16 m
+  [3000, 1, [[-1500, 1000, -1500, 1000, 1000, 1000]]],                       // 4: structure of a base, off its centre
+  [900, 3, [[0, 300, 0, 500, 300, 500]]],                                    // 5: three parts (not a map object shape)
+];
+const PART_SHAPE = { 0x3ac: 0, 0x3ae: 1, 0x3b0: 2 }; // 0x3b2: no collision shape
+const TYPE_ROCK = 0x348, TYPE_MULTI = 0x350;
+// map 0 only: other objects (index = 10 start points + 3 x 6 base objects + 1 = 28..31)
+const OTHERS0 = [
+  { type: 0x3ce, x: 6000, z: 6000, flags: 0 },                       // 28: movable, no collision shape
+  { type: TYPE_ROCK, x: 3000, z: 3300, flags: 0, atari: 3 },         // 29: movable rock
+  { type: TYPE_ROCK, x: 3060, z: 3300, flags: 1, atari: 3 },         // 30: keeps its own height (cannot move)
+  { type: TYPE_MULTI, x: 3120, z: 3300, flags: 0, atari: 5 },        // 31: shape with three parts (size unknown)
+];
+
+// BIN0 archive of the shapes (u32 'BIN0', u32 count, {offset, size} each, entries 16-byte aligned)
+function atariBin() {
+  const entries = SHAPES.map(([radius, parts, boxes]) => {
+    const nodes = [];
+    boxes.forEach((b, i) => {
+      const last = i === boxes.length - 1;
+      const node = (box, kids, sib) => {
+        const n = Buffer.alloc(LD.ATARI_NODE);
+        n.writeInt32LE(box[0], 0); n.writeInt32LE(box[1], 4); n.writeInt32LE(box[2], 8);
+        n.writeUInt16LE(box[3], 12); n.writeUInt16LE(box[4], 14); n.writeUInt16LE(box[5], 16);
+        n.writeInt16LE(kids ? 1 : 0, 0x12); n.writeUInt16LE(1, 0x14); n.writeInt32LE(sib, 0x18);
+        return n;
+      };
+      if (b[6]) { nodes.push(node(b, true, last ? 0 : 2 * LD.ATARI_NODE)); nodes.push(node(b, false, 0)); }
+      else nodes.push(node(b, false, last ? 0 : LD.ATARI_NODE));
+    });
+    const head = Buffer.alloc(0x18);
+    head.writeInt32LE(radius, 0); head.writeUInt32LE(parts, 4); head.writeUInt32LE(8, 0x10);
+    return Buffer.concat([head].concat(nodes));
+  });
+  const dirLen = 8 + 8 * entries.length;
+  const out = [Buffer.alloc(dirLen)];
+  let off = (dirLen + 15) & ~15;
+  out[0].writeUInt32LE(LD.BIN0_MAGIC, 0); out[0].writeUInt32LE(entries.length, 4);
+  if (off > dirLen) out.push(Buffer.alloc(off - dirLen));
+  entries.forEach((e, i) => {
+    out[0].writeUInt32LE(off, 8 + 8 * i); out[0].writeUInt32LE(e.length, 12 + 8 * i);
+    const pad = ((e.length + 15) & ~15) - e.length;
+    out.push(e, Buffer.alloc(pad));
+    off += e.length + pad;
+  });
+  return Buffer.concat(out);
+}
+
 // Objects of a made-up map; the last map's end marker is cut to 4 bytes (as at the end of a section)
 function mapObjects(m) {
   const s = mapSpec(m);
   const list = [];
   for (let k = 0; k < 10; k++) list.push(obj(LD.TYPE_START, 500 + 50 * k, 500, 0, { flags: 4 })); // start placeholders
   for (const b of s.bases) {
-    list.push(obj(LD.TYPE_BASE, b.x, b.z, b.yaw, { id: b.id, side: b.side, str: b.str, flags: LD.FLAG_BASE }));
+    list.push(obj(LD.TYPE_BASE, b.x, b.z, b.yaw, { id: b.id, side: b.side, str: b.str, flags: LD.FLAG_BASE, atari: 4 }));
     LD.PART_TYPES.forEach((t, i) => {
       const a = (i / 4) * Math.PI * 2 + 0.3;
-      list.push(obj(t, b.x + Math.sin(a) * s.ring, b.z + Math.cos(a) * s.ring, a, { flags: 0x400 }));
+      list.push(obj(t, b.x + Math.sin(a) * s.ring, b.z + Math.cos(a) * s.ring, a, { flags: 0x400, atari: PART_SHAPE[t] }));
     });
-    list.push(obj(LD.PART_TYPES[0], b.x + 20, b.z - 15, 0, { flags: 0x400 })); // core building
+    list.push(obj(LD.PART_TYPES[0], b.x + 20, b.z - 15, 0, { flags: 0x400, atari: PART_SHAPE[LD.PART_TYPES[0]] })); // core building
   }
-  list.push(obj(0x3ce, 6000, 6000, 0)); // something else (not shown)
+  if (m === 0) for (const o of OTHERS0) list.push(obj(o.type, o.x, o.z, 0, o));
+  else list.push(obj(0x3ce, 6000, 6000, 0)); // something else
   const end = Buffer.alloc(4);
   end.writeUInt16LE(0xffff, 2);
   return Buffer.concat(list.concat([end]));
@@ -222,11 +278,13 @@ function syntheticGame(opts) {
   // map 0: like the real files; map 1: other spelling, 24 bit, top row first; map 2: none
   bump['map00rgb.tga'] = tga();
   bump['MAP01RGB.tga'] = tga({ bpp: 24, topFirst: true });
-  const tree = { 'default.xbe': xbe(opts), media: { StgData: stg, BumpData: bump } };
+  const media = { StgData: stg, BumpData: bump };
+  if (!(opts && opts.noShapes)) media.bin = { 'ATARI.bin': atariBin() };
+  const tree = { 'default.xbe': xbe(opts), media };
   return { tree, image: xiso(tree) };
 }
 
-module.exports = { mapSpec, mapObjects, rstart, gnd, groundHeight, tga, QUARTER_RGB, quarterAt, xbe, xiso, syntheticGame };
+module.exports = { mapSpec, mapObjects, rstart, gnd, groundHeight, tga, QUARTER_RGB, quarterAt, xbe, xiso, syntheticGame, SHAPES, PART_SHAPE, OTHERS0, TYPE_ROCK, atariBin };
 
 if (require.main === module) {
   const out = process.argv[2];
