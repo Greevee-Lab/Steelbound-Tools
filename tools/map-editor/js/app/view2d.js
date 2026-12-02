@@ -53,17 +53,18 @@
 
   // Draw the boxes of an item (object frame, cm) at its place: filled; dashed when the size is unknown; red outline
   // for a new overlap. k = px per cm.
+  // the boxes of an item as one path (filled once: overlapping polygons of one building do not darken each other)
   function drawBoxes(ctx, o, k, fill, alpha) {
-    ctx.fillStyle = fill;
+    ctx.beginPath();
     for (const b of o.boxes) {
       const w = Math.max(1.5, 2 * b.hx * k), l = Math.max(1.5, 2 * b.hz * k);
-      const x = b.cx * k - w / 2, y = -b.cz * k - l / 2;
-      if (o.exact === false) {
-        ctx.globalAlpha = alpha * 0.45; ctx.fillRect(x, y, w, l);
-        ctx.globalAlpha = alpha; ctx.setLineDash([3, 3]); ctx.strokeStyle = fill; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, l); ctx.setLineDash([]);
-      } else { ctx.globalAlpha = alpha; ctx.fillRect(x, y, w, l); }
-      if (o.overlap) { ctx.globalAlpha = 1; ctx.strokeStyle = COLORS.overlap; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, l); }
+      ctx.rect(b.cx * k - w / 2, -b.cz * k - l / 2, w, l);
     }
+    ctx.fillStyle = fill;
+    ctx.globalAlpha = o.exact === false ? alpha * 0.45 : alpha;
+    ctx.fill('nonzero');
+    if (o.exact === false) { ctx.globalAlpha = alpha; ctx.setLineDash([3, 3]); ctx.strokeStyle = fill; ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]); }
+    if (o.overlap) { ctx.globalAlpha = 1; ctx.strokeStyle = COLORS.overlap; ctx.lineWidth = 2; ctx.stroke(); }
     ctx.globalAlpha = 1;
   }
   // Is the screen offset (dx, dy) from the item's place inside one of its boxes (+ slack px)?

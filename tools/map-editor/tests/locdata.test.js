@@ -250,7 +250,9 @@ test('collision shapes: read from ATARI.bin by the index each object names; buil
   const byType = (t) => m0.parts.find((p) => p.type === t);
   assert.deepEqual(byType(0x3ae).shape.min, [-1000, 0, -1500]);
   assert.deepEqual(byType(0x3ae).shape.max, [1000, 800, 1500]);
-  assert.equal(byType(0x3ac).shape.boxes.length, 2, 'top level only (the child box is inside its parent)');
+  assert.equal(byType(0x3ac).shape.boxes.length, 2, 'leaves only (the grouping parent is not a box of its own)');
+  assert.deepEqual(byType(0x3ac).shape.boxes.find((b) => b.cx === 0), { cx: 0, cy: 150, cz: -400, hx: 500, hy: 150, hz: 20 });
+  assert.deepEqual(byType(0x3ac).shape.min, [-500, 0, -420], 'size from the leaves, not from the larger parent');
   assert.equal(byType(0x3b2).shape, null, 'no collision shape -> null');
   assert.deepEqual(m0.bases[0].shape.boxes, [{ cx: -1500, cy: 1000, cz: -1500, hx: 1000, hy: 1000, hz: 1000 }]);
   assert.deepEqual(m0.others.map((o) => [o.index, o.type, o.flags, !!o.shape]), [[28, 0x3ce, 0, false], [29, 0x348, 0, true], [30, 0x348, 1, true], [31, 0x350, 0, false], [32, 0x4d4, 9, false]]);

@@ -27,8 +27,12 @@ test('footprints: turned like the game (x\' = x cos + z sin, z\' = -x sin + z co
   assert.equal(SC.footprintsOverlap(A, { x: 0, z: 0, yaw: 0 }, A, { x: 0, z: 35, yaw: 0 }), false, 'within the slack');
   assert.equal(SC.footprintsOverlap(A, { x: 0, z: 0, yaw: 0 }, A, { x: 0, z: 15, yaw: 0 }), true);
   // turned 90 degrees: the long side now runs along z
-  assert.equal(SC.footprintsOverlap(A, { x: 0, z: 0, yaw: 0 }, A, { x: 200, z: 100, yaw: Math.PI / 2 }), false);
+  assert.equal(SC.footprintsOverlap(A, { x: 0, z: 0, yaw: 0 }, A, { x: 210, z: 100, yaw: Math.PI / 2 }), false);
   assert.equal(SC.footprintsOverlap(A, { x: 0, z: 0, yaw: 0 }, A, { x: 150, z: 100, yaw: Math.PI / 2 }), true);
+  // walls are polygons without depth: they still count (50 cm thick), crossing walls overlap, parallel ones 1 m apart not
+  const W = { boxes: [{ cx: 0, cy: 100, cz: 0, hx: 300, hy: 100, hz: 0 }], reach: 300 };
+  assert.equal(SC.footprintsOverlap(W, { x: 0, z: 0, yaw: 0 }, W, { x: 0, z: 0, yaw: Math.PI / 2 }), true, 'crossing walls');
+  assert.equal(SC.footprintsOverlap(W, { x: 0, z: 0, yaw: 0 }, W, { x: 0, z: 100, yaw: 0 }), false, 'parallel walls 1 m apart');
 });
 
 test('display: real sizes from the shapes, stand-ins without, other objects listed with movable flag', async () => {

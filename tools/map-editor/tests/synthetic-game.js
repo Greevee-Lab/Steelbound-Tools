@@ -72,7 +72,8 @@ function atariBin() {
         n.writeInt16LE(kids ? 1 : 0, 0x12); n.writeUInt16LE(1, 0x14); n.writeInt32LE(sib, 0x18);
         return n;
       };
-      if (b[6]) { nodes.push(node(b, true, last ? 0 : 2 * LD.ATARI_NODE)); nodes.push(node(b, false, 0)); }
+      // a box with a child: the parent only groups (larger than its child, as an outer box would be)
+      if (b[6]) { nodes.push(node([b[0], b[1], b[2], b[3] + 200, b[4] + 200, b[5] + 200], true, last ? 0 : 2 * LD.ATARI_NODE)); nodes.push(node(b, false, 0)); }
       else nodes.push(node(b, false, last ? 0 : LD.ATARI_NODE));
     });
     const head = Buffer.alloc(0x18);

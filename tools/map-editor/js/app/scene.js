@@ -39,10 +39,10 @@
     return boxes.map((b) => ({ x: x + b.cx * c + b.cz * s, z: z - b.cx * s + b.cz * c, ux: c, uz: -s, wx: s, wz: c, hx: b.hx, hz: b.hz }));
   }
   const OVERLAP_SLACK_CM = 10; // touching walls do not count
+  const WALL_HALF_CM = 25;      // a wall (a polygon standing upright, no depth) counts as 50 cm thick
   function rectsOverlap(a, b) {
-    const ha = [Math.max(0, a.hx - OVERLAP_SLACK_CM), Math.max(0, a.hz - OVERLAP_SLACK_CM)];
-    const hb = [Math.max(0, b.hx - OVERLAP_SLACK_CM), Math.max(0, b.hz - OVERLAP_SLACK_CM)];
-    if (!(ha[0] && ha[1] && hb[0] && hb[1])) return false; // a flat wall or plate without area: no footprint
+    const ha = [Math.max(WALL_HALF_CM, a.hx) - OVERLAP_SLACK_CM, Math.max(WALL_HALF_CM, a.hz) - OVERLAP_SLACK_CM];
+    const hb = [Math.max(WALL_HALF_CM, b.hx) - OVERLAP_SLACK_CM, Math.max(WALL_HALF_CM, b.hz) - OVERLAP_SLACK_CM];
     const dx = b.x - a.x, dz = b.z - a.z;
     for (const [nx, nz] of [[a.ux, a.uz], [a.wx, a.wz], [b.ux, b.uz], [b.wx, b.wz]]) {
       const ra = ha[0] * Math.abs(a.ux * nx + a.uz * nz) + ha[1] * Math.abs(a.wx * nx + a.wz * nz);

@@ -48,8 +48,10 @@
   // a "BIN0" archive (u32 'BIN0', u32 count, count x {u32 offset, u32 size}); a map object names its entry at +8
   // (0xFFFF = no collision). An entry: +0 i32 radius of the bounding sphere (cm), +4 u32 number of parts (map
   // objects: 1, the shape is in the object's own frame), +0x10 u32 offset (from +0x10) of a box tree. A node of the
-  // tree (0x20 bytes): i32 centre x/y/z (cm), u16 half size x/y/z (cm), +0x12 i16 "has children" (first child
-  // follows at +0x20), +0x18 i32 offset to the next sibling (0 = last). Turned like the object: x' = x cos + z sin,
+  // tree (0x20 bytes): i32 centre x/y/z (cm), u16 half size x/y/z (cm), +0x12 i16 number of children (first child
+  // follows at +0x20), +0x18 i32 offset to the next sibling (0 = last). The inner nodes only group; a leaf (no children)
+  // is the box around one collision polygon (+0x1C its number), so the leaves are the real outline - a wall is a thin
+  // plate, a roof a flat one, a big building a hollow shell instead of one solid block. Turned like the object: x' = x cos + z sin,
   // z' = -x sin + z cos with the object's heading (the same turn the top view uses).
   const ATARI_PATH = 'media/bin/ATARI.bin';
   const BIN0_MAGIC = 0x304e4942;  // 'BIN0'
@@ -209,8 +211,8 @@
     };
   }
 
-  // One collision entry -> {radius, boxes: [{cx, cy, cz, hx, hy, hz}] (the top level of the tree, object frame, cm),
-  // min: [x, y, z], max: [x, y, z] (all nodes)} or null if it is not a single-part shape or breaks a rule.
+  // One collision entry -> {radius, boxes: [{cx, cy, cz, hx, hy, hz}] (the leaves of the tree, object frame, cm),
+  // min: [x, y, z], max: [x, y, z] (of the leaves)} or null if it is not a single-part shape or breaks a rule.
   function parseAtari(e) {
     if (!e || e.length < 0x14) return null;
     const radius = i32(e, 0), parts = u32(e, 4);
@@ -225,13 +227,13 @@
       for (;;) {
         if (++nodes > ATARI_MAX_NODES || depth > ATARI_MAX_DEPTH || p < 0x14 || (p & 3) || p + ATARI_NODE > e.length) return null;
         const c = [i32(e, p), i32(e, p + 4), i32(e, p + 8)], h = [u16(e, p + 12), u16(e, p + 14), u16(e, p + 16)];
-        for (let k = 0; k < 3; k++) {
-          if (Math.abs(c[k]) > SHAPE_MAX_CM) return null;
-          min[k] = Math.min(min[k], c[k] - h[k]); max[k] = Math.max(max[k], c[k] + h[k]);
-        }
-        if (depth === 0) boxes.push({ cx: c[0], cy: c[1], cz: c[2], hx: h[0], hy: h[1], hz: h[2] });
+        for (let k = 0; k < 3; k++) if (Math.abs(c[k]) > SHAPE_MAX_CM) return null;
         const kids = (e[p + 0x12] | (e[p + 0x13] << 8)) !== 0, sib = i32(e, p + 0x18);
         if (kids) stack.push([p + ATARI_NODE, depth + 1]);
+        else {
+          boxes.push({ cx: c[0], cy: c[1], cz: c[2], hx: h[0], hy: h[1], hz: h[2] });
+          for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], c[k] - h[k]); max[k] = Math.max(max[k], c[k] + h[k]); }
+        }
         if (sib === 0) break;
         if (sib < 0 || (sib & 3)) return null;
         p += sib;

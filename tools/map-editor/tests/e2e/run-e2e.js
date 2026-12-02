@@ -186,6 +186,16 @@ async function main() {
         await ev('document.getElementById("btnOrbit").click(); SBME.app.setView("split")');
       }
       step('own copy: maps opened and pictured', true);
+      // real sizes up close: around the first base of the first map, top view and 3D
+      {
+        const m = Number((process.env.MAPS || '7,10').split(',')[0]);
+        await ev('SBME.app.selectMap(' + m + ', false)');
+        await sleep(800);
+        const rs = await ev('(() => { const d = SBME.app.v2.d, near = (b) => d.parts.filter((p) => (p.x - b.x) ** 2 + (p.z - b.z) ** 2 < 9e8).length, b = d.bases.reduce((a, x) => (near(x) > near(a) ? x : a)); SBME.app.state.sel = { kind: "base", id: b.id }; SBME.app.update(); const ps = d.parts.filter((p) => (p.x - b.x) ** 2 + (p.z - b.z) ** 2 < 9e8), cx = ps.length ? ps.reduce((s, p) => s + p.x, 0) / ps.length : b.x, cz = ps.length ? ps.reduce((s, p) => s + p.z, 0) / ps.length : b.z; SBME.app.v2.scale = 1.6; SBME.app.v2.focus(cx, cz); SBME.app.v3.focus(cx, cz); SBME.app.v3.orbit.dist = 260; SBME.app.v3.render(); return JSON.stringify({ real: d.realSizes, exact: d.parts.filter((p) => p.exact).length, parts: d.parts.length, others: d.others.length, exactOthers: d.others.filter((o) => o.exact).length }); })()').then(JSON.parse);
+        await sleep(800);
+        await shot('own_sizes_split.png');
+        step('own copy: real sizes from the collision shapes (' + rs.exact + ' of ' + rs.parts + ' buildings, ' + rs.exactOthers + ' of ' + rs.others + ' other objects)', rs.real && rs.exact > 0, rs);
+      }
       if (process.env.EDIT_MAP) {
         // one real edit with your own copy: drag the first base, turn it, 5 min time limit, save
         await ev('SBME.app.selectMap(' + Number(process.env.EDIT_MAP) + ', false)');
