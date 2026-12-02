@@ -41,7 +41,9 @@ test('display: real sizes from the shapes, stand-ins without, other objects list
   const q = d.parts.find((x) => x.type === 0x3b2);
   assert.equal(q.exact, false);
   assert.deepEqual(q.size, SC.SHAPES.part[0x3b2]);
-  assert.deepEqual(d.others.map((o) => [o.id, o.movable, o.exact]), [[28, true, false], [29, true, true], [30, false, true], [31, true, false]]);
+  assert.deepEqual(d.others.map((o) => [o.id, o.movable, o.exact]), [[28, true, false], [29, true, true], [30, false, true], [31, true, false], [32, false, false]]);
+  assert.match(d.others.find((o) => o.id === 30).fixed, /keeps its own height/);
+  assert.match(d.others.find((o) => o.id === 32).fixed, /special object/);
   assert.equal(d.bases[0].exact, true);
   assert.deepEqual(d.overlaps, [], 'the original layout reports nothing');
   const none = SC.display(await map0({ noShapes: true }), newVariant(), 0);
@@ -59,6 +61,7 @@ test('other objects: move, turn, reset; fixed ones refused; version 3 only with 
   assert.equal(v.objects[0].set, MV.SET.POS | MV.SET.YAW);
   assert.equal(v.objects[0].yaw_cdeg, 1500);
   assert.match(SC.moveObject(v, md, 30, 1, 1), /keeps its own height/);
+  assert.match(SC.moveObject(v, md, 32, 1, 1), /special object/);
   assert.match(SC.moveObject(v, md, 12, 1, 1), /no object #12/, 'a building is not an "other object"');
   assert.equal(v.objects.length, 1);
   const d = SC.display(md, v, 0);

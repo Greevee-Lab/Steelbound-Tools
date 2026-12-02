@@ -306,7 +306,7 @@
     } else if (isObject) {
       $('pInfo').textContent = (item.movable
         ? 'Scenery or obstacle. The game puts it back on the ground after the change. '
-        : 'This object keeps its own height in the game (it is not put back on the ground), so it cannot be moved. ') + sizeText(item);
+        : item.fixed + ' ') + sizeText(item);
     } else {
       $('pInfo').textContent = state.md.ground ? 'The height follows the ground of your copy.' : 'Without ground data the original height stays.';
     }

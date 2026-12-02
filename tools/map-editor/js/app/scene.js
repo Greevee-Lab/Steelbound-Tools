@@ -100,7 +100,7 @@
           ox: o.src.x, oz: o.src.z, oyaw: o.src.yaw, size, boxes, exact: !!shape, reach: reach(boxes),
         };
         if (o.kind === 'part') parts.push(item);
-        else { item.movable = o.flags === 0 && MV.isMovableObjectType(o.type); others.push(item); }
+        else { item.movable = o.flags === 0 && MV.isMovableObjectType(o.type); item.fixed = item.movable ? '' : fixedReason(o.index, o.flags); others.push(item); }
         continue;
       }
       const e = applies ? findBase(v, o.baseId) : null;
@@ -308,11 +308,15 @@
   // puts back on the ground after the change (flags 0). Objects that keep their own height cannot move.
   const tooManyObjects = 'A variant can move at most ' + MV.MAX_OBJECTS + ' other objects.';
   const noObject = (index) => 'This map has no object #' + index + '.';
-  const fixedObject = (index) => 'Object #' + index + ' keeps its own height in the game (it is not put back on the ground), so it cannot be moved.';
+  // why an object cannot move: flag 0x1 keeps the table height (it would float or sink), other flags mark the game's own
+  // system and mission objects (start markers, container posts, ...), which the format leaves alone
+  const fixedReason = (index, flags) => 'Object #' + index + (flags === 0x1
+    ? ' keeps its own height in the game (it is not put back on the ground), so it cannot be moved.'
+    : ' is a special object of the game (system or mission object), so it cannot be moved.');
   function movableObject(md, index) {
     const o = (md.others || []).find((x) => x.index === index);
     if (!o) return { err: noObject(index) };
-    if (o.flags !== 0 || !MV.isMovableObjectType(o.type)) return { err: fixedObject(index) };
+    if (o.flags !== 0 || !MV.isMovableObjectType(o.type)) return { err: fixedReason(index, o.flags) };
     return { o };
   }
   function objectEntry(v, o) {

@@ -50,12 +50,13 @@ const SHAPES = [
 ];
 const PART_SHAPE = { 0x3ac: 0, 0x3ae: 1, 0x3b0: 2 }; // 0x3b2: no collision shape
 const TYPE_ROCK = 0x348, TYPE_MULTI = 0x350;
-// map 0 only: other objects (index = 10 start points + 3 x 6 base objects + 1 = 28..31)
+// map 0 only: other objects (index = 10 start points + 3 x 6 base objects + 1 = 28..32)
 const OTHERS0 = [
   { type: 0x3ce, x: 6000, z: 6000, flags: 0 },                       // 28: movable, no collision shape
   { type: TYPE_ROCK, x: 3000, z: 3300, flags: 0, atari: 3 },         // 29: movable rock
   { type: TYPE_ROCK, x: 3060, z: 3300, flags: 1, atari: 3 },         // 30: keeps its own height (cannot move)
   { type: TYPE_MULTI, x: 3120, z: 3300, flags: 0, atari: 5 },        // 31: shape with three parts (size unknown)
+  { type: 0x4d4, x: 3180, z: 3300, flags: 9 },                       // 32: a special (system) object of the game
 ];
 
 // BIN0 archive of the shapes (u32 'BIN0', u32 count, {offset, size} each, entries 16-byte aligned)

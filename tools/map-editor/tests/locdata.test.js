@@ -253,7 +253,7 @@ test('collision shapes: read from ATARI.bin by the index each object names; buil
   assert.equal(byType(0x3ac).shape.boxes.length, 2, 'top level only (the child box is inside its parent)');
   assert.equal(byType(0x3b2).shape, null, 'no collision shape -> null');
   assert.deepEqual(m0.bases[0].shape.boxes, [{ cx: -1500, cy: 1000, cz: -1500, hx: 1000, hy: 1000, hz: 1000 }]);
-  assert.deepEqual(m0.others.map((o) => [o.index, o.type, o.flags, !!o.shape]), [[28, 0x3ce, 0, false], [29, 0x348, 0, true], [30, 0x348, 1, true], [31, 0x350, 0, false]]);
+  assert.deepEqual(m0.others.map((o) => [o.index, o.type, o.flags, !!o.shape]), [[28, 0x3ce, 0, false], [29, 0x348, 0, true], [30, 0x348, 1, true], [31, 0x350, 0, false], [32, 0x4d4, 9, false]]);
   const none = await openSynthetic({ noShapes: true });
   const n0 = await LD.loadMap(none, 0);
   assert.equal(n0.shapes, false);
