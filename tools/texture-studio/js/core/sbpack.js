@@ -28,6 +28,9 @@
     loc: { key: 'loc', family: 'line-of-contact', title_id: '43430009', name: 'Line of Contact' },
   };
   const FAMILY_TO_GAME = { 'steel-battalion': 'sb', 'line-of-contact': 'loc' };
+  // Own keys only: "constructor" or "__proto__" are no game.
+  const own = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
+  const isGame = (k) => own(GAMES, k);
   const TOOL_NAME = 'Steelbound Texture Studio';
   const TOOL_VERSION = '0.3.0';
 
@@ -60,7 +63,7 @@
   // meta: {id, name, version, author, license, description, game: 'sb'|'loc'}
   // entries: manifest entries (built by buildPack or given directly)
   function makeManifest(meta, entries) {
-    const g = GAMES[meta.game];
+    const g = isGame(meta.game) ? GAMES[meta.game] : null;
     if (!g) throw new Error('unknown game ' + meta.game);
     const m = {
       format: 'sbpack',
@@ -112,7 +115,7 @@
     if (!meta.license || !String(meta.license).trim()) errs.push('license is empty');
     if (!ID_RE.test(meta.id || '')) errs.push('id must look like "author.pack-name" (a-z, 0-9, dots, dashes)');
     if (!SEMVER_RE.test(meta.version || '')) errs.push('version must look like 1.0.0');
-    if (!GAMES[meta.game]) errs.push('choose a game');
+    if (!isGame(meta.game)) errs.push('choose a game');
     const l = cleanLinks(meta.links);
     if (l && l.gamebanana && !GB_MOD_RE.test(l.gamebanana)) errs.push('GameBanana page must look like https://gamebanana.com/mods/123456');
     if (l && l.source && !LINK_RE.test(l.source)) errs.push('source link must start with https://');
@@ -241,7 +244,7 @@
     if (m.hash_algo !== 'sbt1-fnv64') out.push(F('red', 'V1', 'bad_hash_algo', rep(m.hash_algo)));
     for (const f of linkFindings(m.links)) out.push(f);
     const gd = (m.game && typeof m.game === 'object' && !Array.isArray(m.game)) ? m.game : {};
-    const fam = gd.family in FAMILY_TO_GAME;
+    const fam = own(FAMILY_TO_GAME, gd.family);
     if ('family' in gd && !fam) out.push(F('red', 'V1', 'bad_game', 'family'));
     const xl = gd.xbe_sha256;
     if (Array.isArray(xl) && xl.length) {
@@ -249,7 +252,7 @@
     } else if (!fam || ('xbe_sha256' in gd && !Array.isArray(xl))) {
       out.push(F('red', 'V1', 'bad_game', 'xbe_sha256'));
     }
-    if (opts.game && GAMES[opts.game]) {
+    if (isGame(opts.game)) {
       if (fam) {
         if (FAMILY_TO_GAME[gd.family] !== opts.game) out.push(F('red', 'V2', 'game_mismatch', 'pack is for ' + GAMES[FAMILY_TO_GAME[gd.family]].name));
       } else {
@@ -348,7 +351,7 @@
     return { perPack: res, shared: res.reduce((s, r) => s + r.covered, 0) };
   }
 
-  const api = { HASH_RE, SHA_RE, SEMVER_RE, ID_RE, GB_MOD_RE, LINK_RE, cleanLinks, linkFindings, CATEGORIES, KINDS, VFMT, GAMES, TOOL_NAME, TOOL_VERSION,
+  const api = { isGame, HASH_RE, SHA_RE, SEMVER_RE, ID_RE, GB_MOD_RE, LINK_RE, cleanLinks, linkFindings, CATEGORIES, KINDS, VFMT, GAMES, TOOL_NAME, TOOL_VERSION,
     slug, makeId, checkPath, suffixOk, makeManifest, checkMeta, readmeText, buildPack,
     validatePack, verdict, findingText, overlap };
   if (NODE) module.exports = api;

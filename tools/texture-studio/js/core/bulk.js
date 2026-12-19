@@ -7,10 +7,11 @@
 // - A file belongs to a texture through the 16-digit hash in its name; extra
 //   text of upscalers (prefix, suffix, "_x4", "-4x", "_out", model names),
 //   sub folders and upper/lower case do not matter.
-// - The factor comes from the size: exactly 2x / 4x fills that slot; the same
-//   shape at another size (3x, 8x, 2.5x) is resized to the nearest slot
-//   (shrinking averages, growing is bicubic) and reported; another shape is
-//   refused.
+// - The factor comes from the size: under 1.5x is refused (no upscale),
+//   1.5x to under 3x fills the 2x slot, 3x and more the 4x slot. Exactly 2x /
+//   4x is used as it is; other factors of the same shape are resized to the
+//   slot (shrinking averages, growing is bicubic) and reported; another
+//   shape is refused.
 // - Alpha: "auto" uses the original alpha when the image has none, "orig"
 //   always uses it, "image" keeps the image's own. An upscaled
 //   <hash>.alpha.png (grey mask) is preferred over the original alpha.
@@ -38,6 +39,7 @@
   const EXPORT_FORMAT = 'steelbound-texture-export';
   const SLOTS = ['x2', 'x4'];
   const FACTOR = { x2: 2, x4: 4 };
+  const MIN_FACTOR = 1.5;
   const ALPHA_MODES = ['auto', 'orig', 'image'];
   const GAME_NAME = { sb: 'Steel Battalion', loc: 'Line of Contact' };
   const MANIFEST = 'manifest.json';
@@ -90,8 +92,10 @@
     if (W > L.maxSide || H > L.maxSide || W * H > L.maxPixels) return { ok: false, reason: 'too_large' };
     // same shape: at most one pixel off (rounding of the upscaler)
     if (Math.abs(W * h - H * w) > Math.max(w, h)) return { ok: false, reason: 'wrong_shape' };
+    // factor rule: under 1.5x is no upscale, 1.5x to under 3x fills the 2x
+    // slot, 3x and more the 4x slot
     const s = Math.sqrt((W / w) * (H / h));
-    if (s <= 1.0001) return { ok: false, reason: 'not_upscaled' };
+    if (s < MIN_FACTOR) return { ok: false, reason: 'not_upscaled' };
     const slot = s < 3 ? 'x2' : 'x4';
     const f = FACTOR[slot];
     return { ok: true, slot, factor: Math.round(s * 100) / 100, resized: W !== w * f || H !== h * f };
@@ -157,8 +161,8 @@
       '2. Keep the 16-digit hash in every file name. Additions are fine:',
       '   "upscaled_<hash>_x4_out.png" works, "texture1.png" does not.',
       '   Sub folders and upper/lower case do not matter.',
-      '3. Keep the shape. Exactly 2x or 4x is best; other factors with the same',
-      '   shape (3x, 8x, ...) are resized to the nearest of 2x / 4x.',
+      '3. Keep the shape. Exactly 2x or 4x is best. Under 1.5x is refused,',
+      '   1.5x to under 3x goes to 2x, 3x and more to 4x (resized when not exact).',
       '4. Transparency: many upscalers drop it. The studio puts the original',
       '   transparency back when an image has none.' + (na ? ' For better edges also upscale' : ''),
       na ? '   the ' + na + ' "<hash>.alpha.png" masks (grey, white = visible) with the same factor.' : null,
@@ -178,6 +182,31 @@
     return L.filter((x) => x !== null).join('\r\n');
   }
 
+  // Files of this export already in the target folder. names: the files
+  // there (paths with "/"); compared without upper/lower case.
+  function exportClashes(plan, names) {
+    const have = new Set(Array.from(names, (n) => String(n).toLowerCase()));
+    const want = [MANIFEST, HOWTO];
+    for (const it of plan.items) { want.push(it.file); if (it.alphaFile) want.push(it.alphaFile); }
+    return want.filter((w) => have.has(w.toLowerCase()));
+  }
+  // Number of textures in an earlier manifest.json (null when unreadable).
+  function manifestCount(text) {
+    try { return parseManifest(text).textures.length; } catch (e) { return null; }
+  }
+  // What an export would overwrite, in one or two sentences.
+  // oldCount: textures in the earlier manifest.json (null = none or unknown).
+  function clashText(clashes, plan, oldCount) {
+    const png = clashes.filter((c) => /\.png$/i.test(c)).length;
+    const parts = [];
+    if (png) parts.push(png + ' PNG file' + (png === 1 ? '' : 's'));
+    if (clashes.indexOf(MANIFEST) >= 0) parts.push(MANIFEST + (oldCount !== null ? ' of an earlier export (' + oldCount + ' textures)' : ''));
+    if (!parts.length) parts.push(clashes.length + ' file' + (clashes.length === 1 ? '' : 's'));
+    let t = 'The folder already has ' + parts.join(' and ') + ' of this export; they would be overwritten.';
+    if (oldCount !== null && oldCount > plan.items.length) t += ' This export has only ' + plan.items.length + ' textures: ' + MANIFEST + ' would then list only these.';
+    return t;
+  }
+
   // Grey mask of the alpha channel (opaque RGB, white = visible).
   function alphaMask(rgba) {
     const out = new Uint8Array(rgba.length);
@@ -186,27 +215,45 @@
   }
 
   // manifest.json of an export -> {game, textures: [{hash, file, w, h, alpha,
-  // category, format, alphaFile}]}. Strict: unknown or unsafe values throw.
+  // category, format, alphaFile}]}. Strict: every known field is type-checked,
+  // unknown or unsafe values throw (game only "sb" or "loc").
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   function parseManifest(text) {
     let m;
     try { m = JSON.parse(text); } catch (e) { throw new Error('manifest.json: not JSON'); }
-    if (!m || m.format !== EXPORT_FORMAT || m.version !== 1) throw new Error('manifest.json: not a Texture Studio export (format ' + EXPORT_FORMAT + ' 1)');
-    if (!P.GAMES[m.game]) throw new Error('manifest.json: unknown game');
+    if (!isObj(m) || m.format !== EXPORT_FORMAT || m.version !== 1) throw new Error('manifest.json: not a Texture Studio export (format ' + EXPORT_FORMAT + ' 1)');
+    if (m.game !== 'sb' && m.game !== 'loc') throw new Error('manifest.json: game must be "sb" or "loc"');
+    const str = (k, max) => { if (own(m, k) && (typeof m[k] !== 'string' || m[k].length > max)) throw new Error('manifest.json: ' + k + ' must be text'); };
+    str('game_name', 100); str('tool', 100); str('note', 1000);
+    if (own(m, 'hash_algo') && m.hash_algo !== 'sbt1-fnv64') throw new Error('manifest.json: hash_algo must be sbt1-fnv64');
+    if (own(m, 'options')) {
+      const op = m.options;
+      if (!isObj(op)) throw new Error('manifest.json: options must be an object');
+      for (const k of ['by_category', 'alpha_separate', 'skip_locked']) if (own(op, k) && typeof op[k] !== 'boolean') throw new Error('manifest.json: options.' + k + ' must be true or false');
+      if (own(op, 'min_size') && !(Number.isInteger(op.min_size) && op.min_size >= 0 && op.min_size <= 4096)) throw new Error('manifest.json: options.min_size must be a whole number 0-4096');
+    }
     if (!Array.isArray(m.textures)) throw new Error('manifest.json: no texture list');
+    if (m.textures.length > LIMITS.maxZipEntries) throw new Error('manifest.json: more than ' + LIMITS.maxZipEntries + ' textures');
     const cats = DU.DUMP_CATEGORIES;
     const seen = new Set();
     const textures = m.textures.map((t, i) => {
       const bad = (what) => new Error('manifest.json: texture ' + (i + 1) + ': ' + what);
-      if (!t || typeof t !== 'object') throw bad('not an object');
+      if (!isObj(t)) throw bad('not an object');
       if (typeof t.hash !== 'string' || !P.HASH_RE.test(t.hash)) throw bad('bad hash');
       if (seen.has(t.hash)) throw bad('hash twice');
       seen.add(t.hash);
       if (!Number.isInteger(t.w) || !Number.isInteger(t.h) || t.w < 1 || t.h < 1 || t.w > 4096 || t.h > 4096) throw bad('bad size');
       if (!safeRel(t.file)) throw bad('unsafe file name');
-      if (t.alpha_file !== undefined && !safeRel(t.alpha_file)) throw bad('unsafe alpha file name');
+      if (own(t, 'alpha_file') && !safeRel(t.alpha_file)) throw bad('unsafe alpha file name');
+      if (own(t, 'alpha') && ['none', '1bit', 'full'].indexOf(t.alpha) < 0) throw bad('alpha must be none, 1bit or full');
+      if (own(t, 'category') && (typeof t.category !== 'string' || cats.indexOf(t.category) < 0)) throw bad('unknown category');
+      if (own(t, 'format') && (typeof t.format !== 'string' || !/^[A-Za-z0-9_#]{0,16}$/.test(t.format))) throw bad('bad format');
+      if (own(t, 'tile_of') && (typeof t.tile_of !== 'string' || !P.HASH_RE.test(t.tile_of))) throw bad('bad tile_of');
+      if (own(t, 'tiles') && !(Number.isInteger(t.tiles) && t.tiles >= 0 && t.tiles <= LIMITS.maxZipEntries)) throw bad('bad tiles');
       return { hash: t.hash, file: t.file, w: t.w, h: t.h, alphaKind: t.alpha === '1bit' || t.alpha === 'full' ? t.alpha : 'none',
-        category: cats.indexOf(t.category) >= 0 ? t.category : 'unknown', fmt: typeof t.format === 'string' ? t.format.slice(0, 16) : '',
-        alphaFile: t.alpha_file || null, cpu: t.category === 'cpu' };
+        category: own(t, 'category') ? t.category : 'unknown', fmt: own(t, 'format') ? t.format : '',
+        alphaFile: own(t, 'alpha_file') ? t.alpha_file : null, cpu: t.category === 'cpu' };
     });
     return { game: m.game, textures };
   }
@@ -301,7 +348,7 @@
   }
 
   function reasonText(r) {
-    return { too_large: 'too large', wrong_shape: 'other shape than the original', not_upscaled: 'not larger than the original', bad_png: 'not a PNG file' }[r] || r;
+    return { too_large: 'too large', wrong_shape: 'other shape than the original', not_upscaled: 'too small to be an upscale (under 1.5x)', bad_png: 'not a PNG file' }[r] || r;
   }
 
   // Alpha of ref (rw x rh) at tw x th: cut-out (0/255) alpha stays hard
@@ -333,7 +380,7 @@
     let data = img.data;
     if (img.w !== tw || img.h !== th) { data = SC.resize(data, img.w, img.h, tw, th, 'auto'); notes.push('resized from ' + img.w + ' x ' + img.h); }
     const origAlpha = e.alphaKind === '1bit' || e.alphaKind === 'full';
-    let useOrig = false;
+    let useOrig = false, maskUsed = false;
     if (mode === 'orig') useOrig = true;
     else if (mode === 'auto') useOrig = !imgAlpha && origAlpha;
     if (useOrig) {
@@ -346,6 +393,7 @@
         const a = new Uint8Array(tw * th);
         for (let i = 0; i < a.length; i++) a[i] = g[i * 4];
         data = setAlpha(data, a);
+        maskUsed = true;
         notes.push('alpha from ' + baseName(job.mask.file.path));
       } else {
         const ref = await io.origRGBA(e);
@@ -356,7 +404,16 @@
     const out = {};
     out[job.slot] = { rgba: data, w: tw, h: th, note: notes.join(', ') };
     if (job.derive2) out.x2 = { rgba: SC.resize(data, tw, th, e.w * 2, e.h * 2, 'auto'), w: e.w * 2, h: e.h * 2, note: 'made from the 4x image' };
+    // the mask counts only when it was put in (not when the image keeps its
+    // own alpha or the original has none)
+    if (job.mask) out.maskUsed = maskUsed;
     return out;
+  }
+
+  function maskUnusedText(job) {
+    const e = job.e;
+    if (e.alphaKind !== '1bit' && e.alphaKind !== 'full') return 'not used: the original has no transparency';
+    return 'not used: the image keeps its own alpha';
   }
 
   // Adds the result of one job to the report.
@@ -367,7 +424,8 @@
       if (slot !== job.slot) { R.derived.push(item); continue; }
       R.assigned.push(item);
       if (job.resized) R.resized.push({ file: job.file.path, hash: job.hash, slot, detail: job.W + ' x ' + job.H + ' (' + job.factor + 'x) -> ' + res[slot].w + ' x ' + res[slot].h });
-      if (job.mask) R.masks.push({ file: job.mask.file.path, hash: job.hash, slot });
+      if (job.mask && res.maskUsed) R.masks.push({ file: job.mask.file.path, hash: job.hash, slot });
+      else if (job.mask) R.maskUnused.push({ file: job.mask.file.path, hash: job.hash, slot, detail: maskUnusedText(job) });
     }
   }
 
@@ -402,12 +460,12 @@
     ['exists', 'Skipped: slot already has an image'],
     ['duplicates', 'Skipped: several files for the same slot'],
     ['wrongShape', 'Refused: other shape than the original'],
-    ['notUpscaled', 'Refused: not larger than the original'],
+    ['notUpscaled', 'Refused: too small to be an upscale (under 1.5x)'],
     ['tooLarge', 'Refused: too large'],
     ['badPng', 'Refused: not a readable PNG'],
     ['failed', 'Failed while reading'],
     ['maskBad', 'Alpha masks refused'],
-    ['maskUnused', 'Alpha masks without an image'],
+    ['maskUnused', 'Alpha masks not used'],
     ['locked', 'Skipped: not replaceable'],
     ['unknown', 'Unknown files (no hash of this game)'],
     ['ambiguous', 'Unclear: several hashes in the name'],
@@ -425,15 +483,18 @@
     if (n('unknown') + n('ambiguous')) parts.push(n('unknown') + n('ambiguous') + ' unknown');
     return parts.join(', ') + (R.cancelled ? ' (cancelled)' : '');
   }
+  // File names come from elsewhere: control characters (terminal escape
+  // sequences, line breaks) are shown as "?".
+  const plain = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?');
   function reportText(R, head) {
     const L = [];
-    if (head) L.push(head);
+    if (head) L.push(plain(head));
     L.push('Files looked at: ' + R.files, 'Result: ' + summaryLine(R), '');
     for (const [k, title] of REPORT_PARTS) {
       const list = R[k];
       if (!list.length) continue;
       L.push(title + ' (' + list.length + '):');
-      for (const x of list) L.push('  ' + x.file + (x.slot ? '  [' + x.slot + ']' : '') + (x.detail ? '  ' + x.detail : ''));
+      for (const x of list) L.push('  ' + plain(x.file) + (x.slot ? '  [' + x.slot + ']' : '') + (x.detail ? '  ' + plain(x.detail) : ''));
       L.push('');
     }
     return L.join('\r\n');
@@ -467,7 +528,7 @@
   }
 
   const api = { LIMITS, EXPORT_FORMAT, ALPHA_MODES, MANIFEST, HOWTO, baseName, safeRel, exportFile, matchName, classify,
-    exportPlan, manifestFor, howToText, alphaMask, parseManifest, planImport, materialize, recordResult, runImport,
+    exportPlan, manifestFor, howToText, exportClashes, manifestCount, clashText, alphaMask, parseManifest, MIN_FACTOR, planImport, materialize, recordResult, runImport,
     summaryLine, reportText, reasonText, zipFiles, batchMethod };
   if (NODE) module.exports = api;
   else NS.bulk = api;

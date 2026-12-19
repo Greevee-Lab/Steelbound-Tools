@@ -267,3 +267,105 @@ test('bounded inflate keeps working for normal data', async () => {
   await assert.rejects(B.inflateZlib(z, d.length - 1), /unpacks to more than/);
   assert.deepEqual(await B.inflateZlib(z), d);
 });
+
+test('factor rule: under 1.5x refused, 1.5x to under 3x -> 2x, 3x and more -> 4x', async () => {
+  assert.equal(BU.MIN_FACTOR, 1.5);
+  assert.equal(BU.classify(64, 64, 65, 65).reason, 'not_upscaled');   // 1.02x (padding of an upscaler)
+  assert.equal(BU.classify(64, 64, 95, 95).reason, 'not_upscaled');   // 1.48x
+  assert.deepEqual(BU.classify(64, 64, 96, 96), { ok: true, slot: 'x2', factor: 1.5, resized: true });
+  assert.equal(BU.classify(64, 64, 191, 191).slot, 'x2');              // 2.98x
+  assert.equal(BU.classify(64, 64, 192, 192).slot, 'x4');              // 3x
+  assert.equal(BU.classify(64, 64, 512, 512).slot, 'x4');              // 8x
+  // in the import: listed as too small, nothing imported
+  const plan = await BU.planImport([await pngFile(H1 + '_x1.png', pattern(17, 9, 1), 17, 9)], ENTRIES, {});
+  assert.equal(plan.jobs.length, 0);
+  assert.equal(plan.report.notUpscaled.length, 1);
+  assert.match(BU.reportText(plan.report), /Refused: too small to be an upscale \(under 1\.5x\) \(1\)/);
+});
+
+test('manifest: game only sb or loc, every field type-checked', () => {
+  const t0 = { hash: H1, file: 'ground/' + H1 + '.png', w: 16, h: 8, alpha: 'none', category: 'ground', format: 'DXT1' };
+  const ok = { format: 'steelbound-texture-export', version: 1, game: 'loc', game_name: 'Line of Contact', hash_algo: 'sbt1-fnv64', tool: 'x', note: 'y',
+    options: { by_category: true, alpha_separate: false, min_size: 0, skip_locked: true }, textures: [t0] };
+  assert.equal(BU.parseManifest(JSON.stringify(ok)).game, 'loc');
+  const top = (o) => JSON.stringify(Object.assign({}, ok, o));
+  const tex = (o) => top({ textures: [Object.assign({}, t0, o)] });
+  for (const g of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'SB', '', 1, null, ['sb'], { sb: 1 }]) {
+    assert.throws(() => BU.parseManifest(top({ game: g })), /game must be "sb" or "loc"/, JSON.stringify(g));
+  }
+  assert.throws(() => BU.parseManifest('{"format":"steelbound-texture-export","version":1,"game":"sb","__proto__":{"x":1},"textures":"no"}'), /no texture list/);
+  assert.throws(() => BU.parseManifest(JSON.stringify([ok])), /not a Texture Studio export/);
+  assert.throws(() => BU.parseManifest(top({ game_name: 5 })), /game_name must be text/);
+  assert.throws(() => BU.parseManifest(top({ hash_algo: 'md5' })), /hash_algo/);
+  assert.throws(() => BU.parseManifest(top({ options: [] })), /options must be an object/);
+  assert.throws(() => BU.parseManifest(top({ options: { by_category: 'yes' } })), /by_category/);
+  assert.throws(() => BU.parseManifest(top({ options: { min_size: -1 } })), /min_size/);
+  assert.throws(() => BU.parseManifest(tex({ w: '16' })), /bad size/);
+  assert.throws(() => BU.parseManifest(tex({ h: 8.5 })), /bad size/);
+  assert.throws(() => BU.parseManifest(tex({ alpha: 'half' })), /alpha must be/);
+  assert.throws(() => BU.parseManifest(tex({ alpha: true })), /alpha must be/);
+  assert.throws(() => BU.parseManifest(tex({ category: 'constructor' })), /unknown category/);
+  assert.throws(() => BU.parseManifest(tex({ category: ['ground'] })), /unknown category/);
+  assert.throws(() => BU.parseManifest(tex({ format: { x: 1 } })), /bad format/);
+  assert.throws(() => BU.parseManifest(tex({ format: '<b>' })), /bad format/);
+  assert.throws(() => BU.parseManifest(tex({ alpha_file: 7 })), /unsafe alpha file name/);
+  assert.throws(() => BU.parseManifest(tex({ tile_of: 'x' })), /bad tile_of/);
+  assert.throws(() => BU.parseManifest(tex({ tiles: '3' })), /bad tiles/);
+  assert.throws(() => BU.parseManifest(top({ textures: ['x'] })), /not an object/);
+  // the pack side refuses the same names
+  const P = require('../js/core/sbpack.js');
+  for (const g of ['constructor', '__proto__', 'toString']) assert.equal(P.isGame(g), false, g);
+  assert.ok(P.checkMeta({ name: 'a', author: 'b', license: 'c', id: 'b.a', version: '1.0.0', game: 'constructor' }).indexOf('choose a game') >= 0);
+});
+
+test('report: alpha mask counted as used only when it was put in', async () => {
+  const solid = (w, h, a) => { const d = new Uint8Array(w * h * 4).fill(200); for (let i = 3; i < d.length; i += 4) d[i] = a; return d; };
+  const orig = solid(8, 8, 0);
+  for (let i = 3; i < 32 * 4; i += 4) orig[i] = 255;
+  const io = (got) => ({ origRGBA: async () => ({ w: 8, h: 8, data: orig }), put: async (h, s, r) => got.push(r.rgba[3]) });
+  const files = async (imgAlpha) => [await pngFile(H2 + '_x4.png', solid(32, 32, imgAlpha), 32, 32), await pngFile(H2 + '.alpha_x4.png', new Uint8Array(32 * 32 * 4).fill(255), 32, 32)];
+  const cases = [
+    // [image alpha, mode, alpha in the result, mask used]
+    [128, 'image', 128, false],
+    [128, 'auto', 128, false],
+    [255, 'auto', 255, true],   // opaque image: no alpha of its own -> the mask is put in
+    [128, 'orig', 255, true],
+  ];
+  for (const [ia, mode, want, used] of cases) {
+    const got = [];
+    const plan = await BU.planImport(await files(ia), ENTRIES, { from4: false });
+    const R = await BU.runImport(plan, io(got), { alpha: mode });
+    assert.deepEqual(got, [want], mode + ' ' + ia);
+    assert.equal(R.masks.length, used ? 1 : 0, mode + ' ' + ia);
+    assert.equal(R.maskUnused.length, used ? 0 : 1, mode + ' ' + ia);
+    if (!used) assert.match(BU.reportText(R), /Alpha masks not used \(1\):[\s\S]*the image keeps its own alpha/);
+  }
+  // original without transparency: a mask is never put in
+  const H5 = fakeHash('bulk-e');
+  const E5 = new Map([[H5, { hash: H5, w: 8, h: 8, alphaKind: 'none', category: 'menu' }]]);
+  const plan = await BU.planImport([await pngFile(H5 + '_x4.png', solid(32, 32, 255), 32, 32), await pngFile(H5 + '.alpha_x4.png', solid(32, 32, 255), 32, 32)], E5, {});
+  const R = await BU.runImport(plan, io([]), { alpha: 'orig' });
+  assert.equal(R.masks.length, 0);
+  assert.match(R.maskUnused[0].detail, /original has no transparency/);
+});
+
+test('report text shows control characters of file names as "?"', () => {
+  const R = BU.planImport ? Object.assign({ files: 1 }, Object.fromEntries(['assigned', 'exists', 'unknown', 'ambiguous', 'ignored', 'wrongShape', 'tooLarge', 'notUpscaled', 'badPng', 'duplicates', 'resized', 'locked', 'masks', 'maskUnused', 'maskBad', 'derived', 'failed'].map((k) => [k, []]))) : null;
+  R.unknown.push({ file: 'a' + String.fromCharCode(27) + '[2Jb' + String.fromCharCode(10) + 'c' + String.fromCharCode(0x2028) + '.png', detail: 'x' + String.fromCharCode(7) });
+  const t = BU.reportText(R);
+  assert.match(t, /a\?\[2Jb\?c\?\.png {2}x\?/);
+  assert.doesNotMatch(t, /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u2028]/);
+});
+
+test('export clashes: an earlier export is found, a smaller one is named', () => {
+  const entries = [H1, H2, H3].map((h) => ENTRIES.get(h));
+  const plan = BU.exportPlan(entries.slice(0, 1), { byCategory: true });
+  assert.deepEqual(BU.exportClashes(plan, []), []);
+  assert.deepEqual(BU.exportClashes(plan, ['other.png', 'notes.txt']), []);
+  const c = BU.exportClashes(plan, ['MANIFEST.JSON', 'Ground/' + H1.toUpperCase() + '.png']);
+  assert.deepEqual(c, ['manifest.json', 'ground/' + H1 + '.png']);
+  const t = BU.clashText(c, plan, 3);
+  assert.match(t, /1 PNG file and manifest\.json of an earlier export \(3 textures\)/);
+  assert.match(t, /only 1 textures: manifest\.json would then list only these/);
+  assert.equal(BU.manifestCount('nope'), null);
+});
