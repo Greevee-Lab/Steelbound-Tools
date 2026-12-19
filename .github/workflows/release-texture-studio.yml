@@ -2,7 +2,7 @@
 # Builds the Texture Studio download and publishes it as a GitHub release.
 # Start: push a tag "texture-studio-v<version>" (version = TOOL_VERSION in
 # tools/texture-studio/js/core/sbpack.js = package.json version), e.g.
-#   git tag texture-studio-v0.4.0 && git push origin texture-studio-v0.4.0
+#   git tag texture-studio-v0.4.1 && git push origin texture-studio-v0.4.1
 name: Release Texture Studio
 
 on:

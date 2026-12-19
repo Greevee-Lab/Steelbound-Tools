@@ -32,7 +32,7 @@
   const own = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
   const isGame = (k) => own(GAMES, k);
   const TOOL_NAME = 'Steelbound Texture Studio';
-  const TOOL_VERSION = '0.4.0';
+  const TOOL_VERSION = '0.4.1';
 
   // ---------------------------------------------------------------- ids
   function slug(s) {

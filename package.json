@@ -1,6 +1,6 @@
 {
   "name": "steelbound-tools",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Community tools for Steelbound (Steel Battalion and Line of Contact preservation): Texture Studio for your own texture packs, Map Editor for your own map layouts.",
   "license": "GPL-3.0-or-later",

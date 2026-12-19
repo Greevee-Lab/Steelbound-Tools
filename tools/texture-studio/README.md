@@ -443,9 +443,11 @@ studio stays responsive. Files that would take more memory or work than a real
 upscaler needs are refused within moments: huge constant tables, absurd cost
 per pixel (more than 100 million operations or 64 KB of values), overlong
 lists, more than 16 inputs or outputs. The check measures the model at a small
-size and at the largest tile it will ever run (416 px); a model whose memory
-or work per pixel grows with the image is refused, because an upscaler does
-not do that. While it runs, each worker has a hard memory limit (at most
+size and at the largest tile it will ever run (416 px; less for wide models
+such as ESRGAN 4×, whose largest intermediate result has to stay within 2^27
+numbers, about 134 million - such a model never runs larger tiles); a model
+whose memory or work per pixel grows with the image is refused, because an
+upscaler does not do that. While it runs, each worker has a hard memory limit (at most
 512 MB on the processor, 896 MB on the graphics card): every new tile size is
 measured first, and every value is counted before it is made. A model that
 breaks the limit at a real tile is stopped, marked *Refused* in the model list
@@ -727,6 +729,23 @@ Plain HTML, CSS and JavaScript – no build step, no dependencies.
 The pack format follows Steelbound's open `PACK_FORMAT.md` (CC BY 4.0).
 
 ## Changes
+
+### 0.4.1 – ESRGAN models, no grey veil on HUD textures, HUD category
+
+- **ESRGAN / RRDB 4× models** (for example 4x-UltraSharp, RealESRGAN_x4plus)
+  can be added again: 0.4.0 refused every one of them as "too large". A wide
+  model is now measured and run at a smaller largest tile; the memory limits
+  of the check and of every run stay as they were.
+- **No grey veil:** the colour under fully transparent texels stays the
+  original one (usually black) after every upscale - AI, classic methods,
+  *from 4×* and every import. Steel Battalion draws some HUD and monitor
+  textures additively; there the colour that 0.4.0 bled into transparent
+  texels showed as a grey veil over the cockpit. Soft alpha edges keep
+  their clean colour (no dark rims).
+- **HUD & fonts for Steel Battalion:** HUD and monitor text sheets, menu
+  text sheets and fonts are now in *HUD & fonts* instead of *Buildings* or
+  *Menus*, so the preset *Keep text crisp* reaches them. Categories you set
+  yourself stay as they are.
 
 ### 0.4.0 – upscale inside the studio, big packs in parts, guide, quality tools
 
