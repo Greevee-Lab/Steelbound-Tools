@@ -163,15 +163,22 @@
       if (lh.length < 30 || B.rd32(lh, 0) !== 0x04034b50) throw new Error('zip: bad local header ' + e.name);
       return e.lho + 30 + B.rd16(lh, 26) + B.rd16(lh, 28);
     }
-    async read(name, checkCrc) {
+    // maxSize: refuse entries that unpack to more bytes (files from elsewhere).
+    async read(name, checkCrc, maxSize) {
       const e = this.map.get(name);
       if (!e) throw new Error('zip: no entry ' + name);
       if (e.flags & 1) throw new Error('zip: encrypted entry ' + name);
+      if (maxSize !== undefined && (e.usize > maxSize || e.csize > maxSize)) {
+        const err = new Error('zip: entry too large ' + name);
+        err.code = 'too_large';
+        throw err;
+      }
       const off = await this.dataOffset(e);
+      if (off + e.csize > this.blob.size) throw new Error('zip: entry outside the archive ' + name);
       const raw = await blobBytes(this.blob, off, off + e.csize);
       let data;
       if (e.method === 0) data = raw;
-      else if (e.method === 8) data = await B.inflateRaw(raw);
+      else if (e.method === 8) data = await B.inflateRaw(raw, e.usize); // never more than the directory says
       else throw new Error('zip: unsupported method ' + e.method);
       if (data.length !== e.usize) throw new Error('zip: size mismatch ' + name);
       if (checkCrc && B.crc32(data) !== e.crc) throw new Error('zip: CRC mismatch ' + name);

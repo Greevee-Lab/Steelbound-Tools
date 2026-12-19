@@ -22,8 +22,21 @@
   // Size only (reads IHDR). Returns {w, h} or null.
   function pngSize(u8) {
     if (!isPNG(u8) || u8.length < 24) return null;
-    if (String.fromCharCode(u8[12], u8[13], u8[14], u8[15]) !== 'IHDR') return null;
+    if (String.fromCharCode(u8[12], u8[13], u8[14], u8[15]) !== 'IHDR' || be32(u8, 8) !== 13) return null;
     return { w: be32(u8, 16), h: be32(u8, 20) };
+  }
+
+  // Bytes the image data unpacks to (filter byte per row, all Adam7 passes).
+  function rawSize(w, h, bpp, il) {
+    const row = (pw) => 1 + Math.ceil((pw * bpp) / 8);
+    if (!il) return h * row(w);
+    const A7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
+    let n = 0;
+    for (const [x0, y0, dx, dy] of A7) {
+      const pw = Math.ceil((w - x0) / dx), ph = Math.ceil((h - y0) / dy);
+      if (pw > 0 && ph > 0) n += ph * row(pw);
+    }
+    return n;
   }
 
   function paeth(a, b, c) {
@@ -61,7 +74,11 @@
     return { data: out, stride, used: p - off };
   }
 
-  async function decodePNG(u8) {
+  // opts.maxSide / opts.maxPixels: stricter limits for files from elsewhere
+  // (checked before anything is unpacked).
+  async function decodePNG(u8, opts) {
+    const maxSide = Math.min(MAX_SIDE, (opts && opts.maxSide) || MAX_SIDE);
+    const maxPixels = Math.min(MAX_PIXELS, (opts && opts.maxPixels) || MAX_PIXELS);
     if (!isPNG(u8)) throw new Error('not a PNG file');
     let p = 8, ihdr = null, plte = null, trns = null;
     const idat = [];
@@ -73,7 +90,8 @@
       if (d + len > u8.length) throw new Error('PNG: truncated chunk ' + type);
       const body = u8.subarray(d, d + len);
       if (type === 'IHDR') {
-        ihdr = { w: be32(body, 0), h: be32(body, 4), bd: body[8], ct: body[9], cm: body[10], fm: body[11], il: body[12] };
+        if (len !== 13 || ihdr) throw new Error('PNG: bad IHDR');
+        ihdr ={ w: be32(body, 0), h: be32(body, 4), bd: body[8], ct: body[9], cm: body[10], fm: body[11], il: body[12] };
       } else if (type === 'PLTE') plte = body;
       else if (type === 'tRNS') trns = body;
       else if (type === 'IDAT') { idat.push(body); idatLen += len; }
@@ -82,7 +100,12 @@
     }
     if (!ihdr) throw new Error('PNG: missing IHDR');
     const { w, h, bd, ct, il } = ihdr;
-    if (!w || !h || w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS) throw new Error('PNG: unsupported size ' + w + 'x' + h);
+    if (!w || !h || w > maxSide || h > maxSide || w * h > maxPixels) {
+      const err = new Error('PNG: unsupported size ' + w + 'x' + h + ' (limit ' + maxSide + ' px per side)');
+      err.code = 'too_large';
+      throw err;
+    }
+    if (ihdr.cm !== 0 || ihdr.fm !== 0 || ihdr.il > 1) throw new Error('PNG: unknown compression, filter or interlace method');
     const chan = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[ct];
     if (!chan) throw new Error('PNG: bad colour type ' + ct);
     const okBd = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] }[ct];
@@ -91,8 +114,9 @@
     const all = new Uint8Array(idatLen);
     let q = 0;
     for (const c of idat) { all.set(c, q); q += c.length; }
-    const raw = await B.inflateZlib(all);
     const bpp = chan * bd, bypp = Math.max(1, bpp >> 3);
+    // never unpack more than the image can hold (decompression bombs)
+    const raw = await B.inflateZlib(all, rawSize(w, h, bpp, il));
     const out = new Uint8Array(w * h * 4);
 
     // tRNS lookups

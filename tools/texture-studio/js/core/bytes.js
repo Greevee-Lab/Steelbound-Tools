@@ -95,9 +95,33 @@
     const stream = new Blob([u8]).stream().pipeThrough(new Ctor(fmt));
     return new Uint8Array(await new Response(stream).arrayBuffer());
   }
-  const inflateZlib = (u8) => pipeBytes(u8, DecompressionStream, 'deflate');
+  // Decompress with a hard limit on the output size (decompression bombs):
+  // stops reading and throws as soon as more than maxOut bytes come out.
+  async function inflateBounded(u8, fmt, maxOut) {
+    if (!(maxOut >= 0)) return pipeBytes(u8, DecompressionStream, fmt);
+    const reader = new Blob([u8]).stream().pipeThrough(new DecompressionStream(fmt)).getReader();
+    const parts = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxOut) {
+        try { await reader.cancel(); } catch (e) { /* already closed */ }
+        const err = new Error('data unpacks to more than ' + maxOut + ' bytes');
+        err.code = 'too_large';
+        throw err;
+      }
+      parts.push(value);
+    }
+    const out = new Uint8Array(total);
+    let p = 0;
+    for (const c of parts) { out.set(c, p); p += c.length; }
+    return out;
+  }
+  const inflateZlib = (u8, maxOut) => inflateBounded(u8, 'deflate', maxOut);
   const deflateZlib = (u8) => pipeBytes(u8, CompressionStream, 'deflate');
-  const inflateRaw = (u8) => pipeBytes(u8, DecompressionStream, 'deflate-raw');
+  const inflateRaw = (u8, maxOut) => inflateBounded(u8, 'deflate-raw', maxOut);
   const deflateRaw = (u8) => pipeBytes(u8, CompressionStream, 'deflate-raw');
 
   // ---------------------------------------------------------------- LE I/O
