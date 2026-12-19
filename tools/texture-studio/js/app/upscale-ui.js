@@ -83,7 +83,7 @@
     const res = await R.upscaleImage(r, img, opts, onProgress, signal);
     if (f === 4) {
       if (slots.includes('x4')) out.x4 = res.data;
-      if (slots.includes('x2')) out.x2 = SC.resize(res.data, res.w, res.h, img.w * 2, img.h * 2, 'auto');
+      if (slots.includes('x2')) out.x2 = SC.restoreHidden(SC.resize(res.data, res.w, res.h, img.w * 2, img.h * 2, 'auto'), img.w * 2, img.h * 2, img.data, img.w, img.h, opts && opts.wrap, true);
     } else {
       if (slots.includes('x2')) out.x2 = res.data;
       if (slots.includes('x4')) out.x4 = (await R.upscaleImage(r, res, opts, onProgress, signal)).data;

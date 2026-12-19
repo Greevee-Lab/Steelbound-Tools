@@ -122,21 +122,72 @@
     return unpremul(vp, new Uint8Array(nw * nh * 4));
   }
 
-  // Upscale by an integer factor (2 or 4) with one of METHODS.
+  // Upscale by an integer factor (2 or 4) with one of METHODS. Fully
+  // transparent texels keep the colour of the original (restoreHidden).
   function upscale(src, w, h, factor, method) {
+    return restoreHidden(upscaleRaw(src, w, h, factor, method), w * factor, h * factor, src, w, h, false, true);
+  }
+  function upscaleRaw(src, w, h, factor, method) {
     if (method === 'scale2x') {
       let d = src, cw = w, ch = h, f = factor;
       while (f > 1) {
         if (f % 2) return nearest(d, cw, ch, w * factor, h * factor); // odd factor: finish nearest
         d = scale2x(d, cw, ch); cw *= 2; ch *= 2; f /= 2;
       }
-      return d;
+      return d === src ? new Uint8Array(src) : d;
     }
     if (method === 'bicubic') return resample(src, w, h, w * factor, h * factor, 'cubic');
     if (method === 'crisp') return crispUpscale(src, w, h, factor, 1, 'auto');
     if (method === 'lanczos') return EN().lanczos(src, w, h, factor);
     if (method === 'xbr') return EN().xbrLike(src, w, h, factor);
     return nearest(src, w, h, w * factor, h * factor);
+  }
+
+  // ---------------------------------------------------------------- colour under alpha 0
+  // The colour under fully transparent texels is not always hidden: Steel
+  // Battalion draws some HUD and monitor textures additively, where it adds
+  // to the picture whatever the alpha says. Scaling changes it - colour bled
+  // into transparent texels (against dark rims at soft alpha edges), black
+  // from premultiplied filters, whatever an AI model makes of it - and on
+  // screen a black background turns into a grey veil.
+  // Every fully transparent texel of img (w x h, straight RGBA) gets the
+  // colour of the original src (sw x sh) back: of the nearest original texel
+  // that is fully transparent too, among the 2 x 2 texels around its position
+  // (the nearest one first). Texels with alpha > 0 (soft edges) keep their
+  // colour. A transparent texel with no transparent original texel around it
+  // keeps its colour too (an imported image may cut out new parts), unless
+  // own: the result of the studio's own scaling, where such a texel is an
+  // artefact of the method (glyph coverage, alpha through the model) - it
+  // gets the colour of the nearest original texel.
+  // wrap: neighbours across the edges (tiling textures). In place; returns img.
+  function restoreHidden(img, w, h, src, sw, sh, wrap, own) {
+    if (!img || !src || img.length !== w * h * 4 || src.length !== sw * sh * 4) return img;
+    let any = !!own;
+    for (let i = 3; !any && i < src.length; i += 4) if (src[i] === 0) any = true;
+    if (!any) return img;
+    const fx = sw / w, fy = sh / h;
+    const at = (v, n) => (v >= 0 && v < n ? v : wrap ? ((v % n) + n) % n : (v < 0 ? 0 : n - 1));
+    for (let y = 0; y < h; y++) {
+      const cy = (y + 0.5) * fy - 0.5, by = Math.floor(cy);
+      const ya = at(by, sh), yb = at(by + 1, sh), dya = cy - by, dyb = by + 1 - cy;
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        if (img[o + 3] !== 0) continue;
+        const cx = (x + 0.5) * fx - 0.5, bx = Math.floor(cx);
+        const xa = at(bx, sw), xb = at(bx + 1, sw), dxa = cx - bx, dxb = bx + 1 - cx;
+        let best = -1, bd = Infinity, s, d;
+        s = (ya * sw + xa) * 4; d = dxa * dxa + dya * dya; if (src[s + 3] === 0 && d < bd) { bd = d; best = s; }
+        s = (ya * sw + xb) * 4; d = dxb * dxb + dya * dya; if (src[s + 3] === 0 && d < bd) { bd = d; best = s; }
+        s = (yb * sw + xa) * 4; d = dxa * dxa + dyb * dyb; if (src[s + 3] === 0 && d < bd) { bd = d; best = s; }
+        s = (yb * sw + xb) * 4; d = dxb * dxb + dyb * dyb; if (src[s + 3] === 0 && d < bd) { bd = d; best = s; }
+        if (best < 0) {
+          if (!own) continue;
+          best = (Math.min(sh - 1, Math.floor((y + 0.5) * fy)) * sw + Math.min(sw - 1, Math.floor((x + 0.5) * fx))) * 4;
+        }
+        img[o] = src[best]; img[o + 1] = src[best + 1]; img[o + 2] = src[best + 2];
+      }
+    }
+    return img;
   }
 
   // Any size: shrink with area averaging, grow with bicubic or nearest.
@@ -467,7 +518,7 @@
     return out;
   }
 
-  const api = { METHODS, nearest, scale2x, upscale, resize, copyAlpha, dropAlpha, bleed, crispUpscale, smoothAlpha, isBlackAAGlyph, glyphCoverage };
+  const api = { METHODS, nearest, scale2x, upscale, resize, copyAlpha, dropAlpha, bleed, restoreHidden, crispUpscale, smoothAlpha, isBlackAAGlyph, glyphCoverage };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else { globalThis.SBTS = globalThis.SBTS || {}; globalThis.SBTS.scale = api; }
 })();

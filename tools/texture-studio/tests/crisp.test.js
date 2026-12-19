@@ -238,6 +238,7 @@ test('baked glyph anti-aliasing: detection, same look on black, no dark fringe',
   const old = S.crispUpscale(g, n, n, f, 1, false), neu = S.upscale(g, n, n, f, 'crisp');
   assert.ok(dark(old) > 40, 'without coverage: dark fringe ' + dark(old));
   assert.ok(dark(neu) < dark(old) / 4, 'with coverage: ' + dark(neu) + ' vs ' + dark(old));
-  const a = S.upscale(o, n, n, f, 'crisp'), b = S.crispUpscale(o, n, n, f, 1, false);
+  // (upscale also puts the original colour back under fully transparent texels)
+  const a = S.upscale(o, n, n, f, 'crisp'), b = S.restoreHidden(S.crispUpscale(o, n, n, f, 1, false), nn, nn, o, n, n);
   assert.ok(a.every((v, i) => v === b[i]), 'outline font unchanged by auto');
 });

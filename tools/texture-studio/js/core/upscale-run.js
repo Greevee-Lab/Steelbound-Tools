@@ -296,6 +296,9 @@
     else if (kind === '1bit') for (let i = 3; i < out.length; i += 4) out[i] = out[i] >= 128 ? 255 : 0;
     T.mixClassic(out, data, w, h, f, o.strength, o.wrap);
     T.sharpen(out, w * f, h * f, o.sharpen, o.wrap);
+    // the colour under fully transparent texels as in the original (the model
+    // saw bled colour there; additive textures show it)
+    if (kind !== 'none') SC.restoreHidden(out, w * f, h * f, data, w, h, o.wrap, true);
     return { w: w * f, h: h * f, data: out, factor: f, ms: Date.now() - t0, tiles: plan.tiles.length };
   }
 

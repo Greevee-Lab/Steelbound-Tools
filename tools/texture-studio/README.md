@@ -385,7 +385,11 @@ Click a texture and press **AI upscale…** (in the bar above the images):
 - **Transparency** – *scale smoothly* (cut-out edges stay hard), the
   *original alpha* scaled, or *through the model too* (slower). The colour
   under fully transparent texels is filled from their neighbours first, so
-  edges get no dark fringe.
+  edges get no dark fringe. Afterwards the fully transparent texels get the
+  colour of the original back (usually black): Steel Battalion draws some
+  HUD and monitor textures additively, and there anything else would show
+  as a grey veil. The same holds for the classic methods, *from 4×* and
+  every import (one image, bulk import, `build-pack.js`).
 - **Tiling texture** – for ground, walls and other textures that repeat: the
   edges wrap around, so the result has no seams when it repeats. Otherwise
   the edges are mirrored.

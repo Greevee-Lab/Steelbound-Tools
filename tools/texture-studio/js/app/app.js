@@ -72,6 +72,7 @@
   // ---------------------------------------------------------------- variants
   // keep: false for bulk work (no pixels kept in memory, metadata saved by the caller)
   async function putVariant(g, hash, slot, rgba, w, h, meta, keep) {
+    rgba = await keepHidden(g, hash, rgba, w, h, keep);
     const png = await PNG.encodePNG(rgba, w, h);
     const m = Object.assign({ w, h, kind: 'manual', derived: false, fmt: 'auto', source: '' }, meta, { alpha: PNG.alphaKind(rgba) });
     await ST.Variants.put(g, hash, slot, { png, meta: m });
@@ -99,14 +100,27 @@
     S.cache.set(k, v);
     if (S.cache.size > 24) S.cache.delete(S.cache.keys().next().value);
   }
-  // keep: false for bulk work (read without filling the cache)
-  async function origRGBA(e, keep) {
-    const k = 'orig:' + S.game + ':' + e.hash;
+  // Every image the studio keeps has the colour of the original under fully
+  // transparent texels (scale.js restoreHidden), whatever made it: Steel
+  // Battalion draws some HUD and monitor textures additively and shows it.
+  async function keepHidden(g, hash, rgba, w, h, keep) {
+    const gm = S.games[g], e = gm && gm.byHash.get(hash);
+    if (!e || e.cpu || e.alphaKind === 'none') return rgba;
+    let zero = false;
+    for (let i = 3; i < rgba.length; i += 4) if (rgba[i] === 0) { zero = true; break; }
+    if (!zero) return rgba;
+    const o = await origRGBA(e, keep, g);
+    return SC.restoreHidden(rgba, w, h, o.data, o.w, o.h);
+  }
+  // keep: false for bulk work (read without filling the cache); g: game (default: the open one)
+  async function origRGBA(e, keep, g) {
+    const gk = g || S.game, gm = S.games[gk];
+    const k = 'orig:' + gk + ':' + e.hash;
     if (S.cache.has(k)) return S.cache.get(k);
     let img;
-    if (G().src.getRGBA) img = await G().src.getRGBA(e);
+    if (gm.src.getRGBA) img = await gm.src.getRGBA(e);
     else {
-      const d = await PNG.decodePNG(new Uint8Array(await (await G().src.getFile(e.file)).arrayBuffer()));
+      const d = await PNG.decodePNG(new Uint8Array(await (await gm.src.getFile(e.file)).arrayBuffer()));
       img = { w: d.w, h: d.h, data: d.data };
     }
     if (keep !== false) cachePut(k, img);

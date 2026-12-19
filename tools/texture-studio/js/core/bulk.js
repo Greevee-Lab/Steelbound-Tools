@@ -360,6 +360,10 @@
     for (let i = 0; i < a.length; i++) a[i] = g[i * 4];
     return a;
   }
+  function hasZeroAlpha(rgba) {
+    for (let i = 3; i < rgba.length; i += 4) if (rgba[i] === 0) return true;
+    return false;
+  }
   function setAlpha(rgba, a) {
     const out = new Uint8Array(rgba);
     for (let i = 0; i < a.length; i++) out[i * 4 + 3] = a[i];
@@ -401,9 +405,18 @@
         notes.push('alpha from the original');
       }
     }
+    // the colour under fully transparent texels as in the original: additive
+    // textures show it, and an outside upscaler (or the resize above) changes it
+    let ref = null;
+    const keepHidden = async (rgba, w, h) => {
+      if (!origAlpha || !hasZeroAlpha(rgba)) return rgba;
+      ref = ref || await io.origRGBA(e);
+      return SC.restoreHidden(rgba, w, h, ref.data, ref.w, ref.h);
+    };
+    data = await keepHidden(data, tw, th);
     const out = {};
     out[job.slot] = { rgba: data, w: tw, h: th, note: notes.join(', ') };
-    if (job.derive2) out.x2 = { rgba: SC.resize(data, tw, th, e.w * 2, e.h * 2, 'auto'), w: e.w * 2, h: e.h * 2, note: 'made from the 4x image' };
+    if (job.derive2) out.x2 = { rgba: await keepHidden(SC.resize(data, tw, th, e.w * 2, e.h * 2, 'auto'), e.w * 2, e.h * 2), w: e.w * 2, h: e.h * 2, note: 'made from the 4x image' };
     // the mask counts only when it was put in (not when the image keeps its
     // own alpha or the original has none)
     if (job.mask) out.maskUsed = maskUsed;
