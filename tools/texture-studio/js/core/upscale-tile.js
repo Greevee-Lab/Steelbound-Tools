@@ -227,7 +227,7 @@
       side = Math.floor(Math.min(Math.min(128, Math.sqrt(3e10 / Math.max(1, info.macsPerPixel))) - 2 * ctx, Math.sqrt(MEM.cpuTile / bpp) - 2 * ctx - 2 * overlap));
     }
     // never larger than the largest tile the model was measured at (upscale-net analyze)
-    side = Math.min(side, Math.floor(NET.LIMITS.maxTile / align) * align - 2 * ctx - 2 * overlap);
+    side = Math.min(side, Math.floor(Math.min(NET.LIMITS.maxTile, info.maxTile || NET.LIMITS.maxTile) / align) * align - 2 * ctx - 2 * overlap);
     side = Math.max(32, side);
     return { tile: side, overlap, ctx, align };
   }

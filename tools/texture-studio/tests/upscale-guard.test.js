@@ -474,3 +474,35 @@ test('GPU pool: a new buffer first destroys pooled buffers of other sizes; the n
   assert.match(src, /be\.settle && be\.settle\(\);\s*if \(wait\) await wait;\s*const x = be\.upload/);
   delete globalThis.GPUBufferUsage; delete globalThis.GPUMapMode;
 });
+
+test('wide 4× models (ESRGAN: 64 channels at the output size) are accepted, measured and run at a smaller largest tile', async () => {
+  // Resize ×4 -> Conv 3->64 -> LeakyRelu -> Conv 64->3: about 1024 values per input pixel in one tensor;
+  // at LIMITS.maxTile (416 × 400) that tensor would pass the value limit of one tensor
+  const w1 = Array.from({ length: 64 * 3 * 9 }, (v, i) => ((i * 37) % 17 - 8) / 200), w2 = Array.from({ length: 3 * 64 * 9 }, (v, i) => ((i * 13) % 11 - 5) / 400);
+  const wide = W.model({
+    nodes: [
+      { op: 'Resize', inputs: ['input', '', 'scales'], outputs: ['up'], attrs: { mode: 'nearest', coordinate_transformation_mode: 'asymmetric', nearest_mode: 'floor' } },
+      { op: 'Conv', inputs: ['up', 'w1'], outputs: ['c1'], attrs: { kernel_shape: [3, 3], pads: [1, 1, 1, 1] } },
+      { op: 'LeakyRelu', inputs: ['c1'], outputs: ['a1'], attrs: { alpha: { f: 0.2 } } },
+      { op: 'Conv', inputs: ['a1', 'w2'], outputs: ['c2'], attrs: { kernel_shape: [3, 3], pads: [1, 1, 1, 1] } },
+      { op: 'Add', inputs: ['c2', 'up'], outputs: ['output'] },
+    ],
+    inits: [{ name: 'w1', dims: [64, 3, 3, 3], data: w1 }, { name: 'w2', dims: [3, 64, 3, 3], data: w2 }, { name: 'scales', dims: [4], data: [1, 1, 4, 4] }],
+    inputs: [{ name: 'input', dims: [1, 3, 'h', 'w'] }], outputs: [{ name: 'output', dims: [1, 3, 'H', 'W'] }],
+  });
+  const info = load(wide);
+  assert.strictEqual(info.factor, 4);
+  assert.ok(info.maxTile < N.LIMITS.maxTile && info.maxTile >= 300, 'largest tile ' + info.maxTile);
+  assert.ok(info.maxTile * info.maxTile * info.maxTensorPerPixel / 4 <= (1 << 27), 'the largest tile keeps every tensor within the value limit');
+  for (const be of ['cpu', 'webgpu']) {
+    const o = T.tileOptions(info, be, 1 << 30);
+    assert.ok(o.tile + 2 * o.overlap + 2 * o.ctx <= info.maxTile, be + ' tile ' + o.tile);
+  }
+  // narrow models keep the full largest tile
+  assert.strictEqual(load(W.tinyUpscaler({ factor: 4 })).maxTile, N.LIMITS.maxTile);
+  // and it runs (CPU, a small texture)
+  const r = R.LocalRunner.open(wide);
+  const img = { w: 20, h: 12, data: new Uint8Array(20 * 12 * 4).map((v, i) => (i % 4 === 3 ? 255 : (i * 29) & 255)) };
+  const res = await R.upscaleImage(r, img, {});
+  assert.strictEqual(res.w, 80); assert.strictEqual(res.h, 48);
+});

@@ -891,7 +891,7 @@ function sbtsUpscaleNet() {
   // ESRGAN x4 (RRDB) needs about 18 million operations per pixel
   // (about 10 KB of values per pixel); maxTile: the largest tile side (input
   // pixels, context included) the studio ever runs - the tiler keeps to it
-  const LIMITS = { maxMacsPerPixel: 100e6, maxBytesPerPixel: 64 * 1024, maxTile: 416, growth: 1.5, maxResizeSide: MAX_RESIZE_AXIS };
+  const LIMITS = { maxMacsPerPixel: 100e6, maxBytesPerPixel: 64 * 1024, maxTile: 416, minTile: 96, growth: 1.5, maxResizeSide: MAX_RESIZE_AXIS };
   function dryRun(net, h, w) {
     const be = metaBackend(h);
     let out;
@@ -951,8 +951,15 @@ function sbtsUpscaleNet() {
     limits(r2.stats, px);
     // third size: the largest tile that ever runs. An upscaler grows with the
     // image (cost and memory per pixel stay about the same); a model whose
-    // values grow faster than that would only show at the real tile size
-    const h3 = align * Math.floor(LIMITS.maxTile / align), w3 = align * Math.floor((LIMITS.maxTile - 16) / align), px3 = h3 * w3;
+    // values grow faster than that would only show at the real tile size.
+    // A wide model (ESRGAN x4: 64 channels at 4× size, about 1024 values per
+    // input pixel) would pass the value limit of one tensor at LIMITS.maxTile;
+    // its largest tile is smaller (with room to spare), it is measured there
+    // and never runs above it (info.maxTile, upscale-tile tileOptions)
+    const valuesPerPx = r2.stats.maxTensor / 4 / px;
+    const side = Math.min(LIMITS.maxTile, Math.floor(Math.sqrt(MAX_VALUES / 1.25 / Math.max(1, valuesPerPx))) + 16);
+    if (side < LIMITS.minTile) fail('the model makes a tensor that is too large (' + Math.round(valuesPerPx) + ' values per pixel)');
+    const h3 = align * Math.floor(side / align), w3 = align * Math.floor((side - 16) / align), px3 = h3 * w3;
     const r3 = dryRun(net, h3, w3);
     if (r3.dims[2] !== h3 * f || r3.dims[3] !== w3 * f) fail('the output size does not follow the input size');
     limits(r3.stats, px3);
@@ -963,6 +970,7 @@ function sbtsUpscaleNet() {
     const per = (k) => Math.max(r2.stats[k] / px, r3.stats[k] / px3);
     return {
       factor: f, align, channels: 3,
+      maxTile: h3,
       macsPerPixel: per('macs'),
       maxConvPerPixel: per('maxConv'),
       constBytes: constBytes(net),
