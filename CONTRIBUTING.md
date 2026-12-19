@@ -24,7 +24,10 @@ long as they show no textures from the game.
   Apache-2.0, LGPL/GPL version 3). Nothing copied from projects licensed
   GPL-2.0-only or from any source whose license is unclear.
 - **No executables or bundles:** no compiled or packed programs, no
-  downloaded models, no minified third-party bundles.
+  downloaded models, no minified third-party bundles. (The one exception is
+  the Texture Studio's built-in upscale model in
+  `tools/texture-studio/vendor/realesrgan/`: official source, permissive
+  license, conversion script and checksums in `tools/texture-studio/MODELS.md`.)
 - **No secrets or personal data:** no credentials, tokens, webhook URLs,
   machine paths or personal data.
 

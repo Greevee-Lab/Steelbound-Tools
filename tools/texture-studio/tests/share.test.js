@@ -153,7 +153,8 @@ test('texts: description, README, LICENSE, checklist with and without game page'
   assert.match(c2, /Update: open your mod page https:\/\/gamebanana\.com\/mods\/9/);
   assert.doesNotMatch(c2, /After the upload/);
   assert.match(c2, /AI Usage: yes/);
-  assert.match(c2, /tester\.share-pack-cockpit/);
+  assert.match(c2, /Split into parts/);
+  assert.match(c2, /- Cockpit \(1 textures\)/);
   for (const t of [d, r, c0, c1, c2]) assert.doesNotMatch(t, /\n\n\n/);
 });
 
@@ -247,5 +248,30 @@ test('CLI gb-export: example export from self-made patterns, blocked without AI 
     assert.match(chk, /Update: open your mod page https:\/\/gamebanana\.com\/mods\/1/);
     r = spawnSync(process.execPath, [cli, packFile, path.join(tmp, 'd'), '--ai', 'no', '--submit', 'https://example.com/'], { encoding: 'utf8' });
     assert.equal(r.status, 2);
+    // existing files only with --overwrite (nothing written before), never through links
+    const cdir = path.join(tmp, 'c', 'example.synthetic-patterns-1.0.0-gamebanana');
+    fs.writeFileSync(path.join(cdir, 'checklist.txt'), 'mine');
+    r = spawnSync(process.execPath, [cli, packFile, path.join(tmp, 'c'), '--ai', 'no'], { encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /already exists; use --overwrite/);
+    assert.equal(fs.readFileSync(path.join(cdir, 'checklist.txt'), 'utf8'), 'mine');
+    r = spawnSync(process.execPath, [cli, packFile, path.join(tmp, 'c'), '--ai', 'no', '--overwrite'], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(fs.readFileSync(path.join(cdir, 'checklist.txt'), 'utf8'), /checklist/);
+    r = spawnSync(process.execPath, [cli, '--example', tmp], { encoding: 'utf8' });
+    assert.equal(r.status, 1, 'example again without --overwrite');
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.mkdirSync(path.join(tmp, 'e'));
+    fs.symlinkSync(outside, path.join(tmp, 'e', 'example.synthetic-patterns-1.0.0-gamebanana'), 'junction');
+    r = spawnSync(process.execPath, [cli, packFile, path.join(tmp, 'e'), '--ai', 'no', '--overwrite'], { encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /is a link \(symlink or junction\)/);
+    assert.deepEqual(fs.readdirSync(outside), []);
+    fs.symlinkSync(outside, path.join(tmp, 'f'), 'junction');
+    r = spawnSync(process.execPath, [cli, packFile, path.join(tmp, 'f'), '--ai', 'no'], { encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /is a link \(symlink or junction\)/);
+    assert.deepEqual(fs.readdirSync(outside), []);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

@@ -1,12 +1,12 @@
 {
   "name": "steelbound-tools",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Community tools for Steelbound (Steel Battalion and Line of Contact preservation): Texture Studio for your own texture packs, Map Editor for your own map layouts.",
   "license": "GPL-3.0-or-later",
   "scripts": {
     "test": "node --test \"tools/texture-studio/tests/*.test.js\" \"tools/map-editor/tests/*.test.js\" scripts/check-repo.test.js scripts/build-release.test.js scripts/vendor-three.test.js",
-    "e2e": "node tools/texture-studio/tests/e2e/run-e2e.js out/e2e && node tools/map-editor/tests/e2e/run-e2e.js out/e2e-map-editor",
+    "e2e": "node tools/texture-studio/tests/e2e/run-e2e.js out/e2e && node tools/texture-studio/tests/e2e/run-e2e-pro.js out/e2e-pro && node tools/map-editor/tests/e2e/run-e2e.js out/e2e-map-editor",
     "check": "node scripts/check-repo.js",
     "hooks": "git config core.hooksPath .githooks",
     "release": "node scripts/build-release.js",

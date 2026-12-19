@@ -285,8 +285,8 @@
       'the new zip on the same GameBanana page.',
     ];
     if (opts.split) {
-      out.push('', 'This pack is large (' + fmtMB(stats.size) + '). Consider sharing it as smaller packs by category:');
-      for (const p of opts.split) out.push('  - ' + p.id + ' (' + p.label + ', ' + p.count + ' textures)');
+      out.push('', 'This pack is large (' + fmtMB(stats.size) + '). If it is too big for one upload, build it again with', '"Split into parts" in the Build pack dialog (parts by category, all prepared together):');
+      for (const p of opts.split) out.push('  - ' + p.label + ' (' + p.count + ' textures)');
     }
     out.push('');
     return out.filter((l) => l !== null).filter((l, i, a) => !(l === '' && a[i - 1] === '')).join('\n');

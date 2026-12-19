@@ -7,7 +7,8 @@
 //   out/release/SHA256SUMS                                 (one line per zip)
 //
 // The zip holds one folder "Steelbound-<Tool>-<version>/" with start.html,
-// css/, js/, assets/ (Map Editor: also vendor/ with three.js and its license),
+// css/, js/, assets/, vendor/ (Texture Studio: the built-in upscale model and
+// MODELS.md; Map Editor: three.js), each vendor folder with its license,
 // README.md, LICENSE and "HOW TO START.txt" - no tests, no command line tools,
 // nothing else. Only text files from an allow-list are packed, so the download
 // can never carry game data; vendor files must match the SHA-256 in their
@@ -16,7 +17,7 @@
 // js/app/app.js.
 //
 //   node scripts/build-release.js [--tool map-editor]           build
-//   node scripts/build-release.js --tag texture-studio-v0.3.0   build, and fail
+//   node scripts/build-release.js --tag texture-studio-v0.4.0   build, and fail
 //   node scripts/build-release.js --tool map-editor --tag map-editor-v0.2.0
 //                                                       unless the tag matches the version
 'use strict';
@@ -40,7 +41,9 @@ const HOW_TO_START_STUDIO = [
   'Nothing to install. The studio works offline, has no network access and',
   'uploads nothing. It contains no game data; it only reads your own game.',
   '',
-  'License: GPL-3.0-or-later (see LICENSE).',
+  'License: GPL-3.0-or-later (see LICENSE). The built-in upscale model',
+  'Real-ESRGAN realesr-general-x4v3 is BSD-3-Clause licensed (see',
+  'vendor/realesrgan/LICENSE and MODELS.md).',
   '',
 ].join('\r\n');
 
@@ -62,7 +65,7 @@ const HOW_TO_START_EDITOR = [
 
 const TOOLS = {
   'texture-studio': {
-    dir: path.join(ROOT, 'tools', 'texture-studio'), zip: 'Steelbound-Texture-Studio', dirs: ['css', 'js', 'assets'], howTo: HOW_TO_START_STUDIO,
+    dir: path.join(ROOT, 'tools', 'texture-studio'), zip: 'Steelbound-Texture-Studio', dirs: ['css', 'js', 'assets', 'vendor'], extra: ['MODELS.md'], howTo: HOW_TO_START_STUDIO,
     version() {
       const src = fs.readFileSync(path.join(this.dir, 'js', 'core', 'sbpack.js'), 'utf8');
       const m = src.match(/const TOOL_VERSION = '([^']+)'/);
@@ -118,7 +121,7 @@ function checkVendor(dir, files) {
 // Relative paths (tool folder) of every file that goes into the download.
 function collect(name) {
   const t = toolOf(name);
-  const files = INCLUDE_FILES.slice();
+  const files = INCLUDE_FILES.concat(t.extra || []);
   for (const d of t.dirs) files.push(...walk(path.join(t.dir, d), d));
   for (const f of files) {
     const vendorMeta = /^vendor\/[a-z0-9-]+\/(LICENSE|vendor\.json)$/.test(f);

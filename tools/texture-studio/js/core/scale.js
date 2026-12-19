@@ -7,7 +7,9 @@
 (function () {
   'use strict';
 
-  const METHODS = ['nearest', 'scale2x', 'bicubic', 'crisp'];
+  const METHODS = ['nearest', 'scale2x', 'bicubic', 'crisp', 'lanczos', 'xbr'];
+  // lanczos and xbr live in enhance.js (looked up when used)
+  const EN = () => (typeof module === 'object' && module.exports ? require('./enhance.js') : globalThis.SBTS.enhance);
 
   function aligned(src) { return (src.byteOffset % 4) ? new Uint8Array(src) : src; }
 
@@ -132,6 +134,8 @@
     }
     if (method === 'bicubic') return resample(src, w, h, w * factor, h * factor, 'cubic');
     if (method === 'crisp') return crispUpscale(src, w, h, factor, 1, 'auto');
+    if (method === 'lanczos') return EN().lanczos(src, w, h, factor);
+    if (method === 'xbr') return EN().xbrLike(src, w, h, factor);
     return nearest(src, w, h, w * factor, h * factor);
   }
 
@@ -165,8 +169,9 @@
   // Bleed the colour of texels with alpha > 0 into fully transparent
   // neighbours (alpha stays). Otherwise filters and new half-transparent edge
   // texels pull in the (arbitrary, often black) colour of transparent texels.
-  // Returns straight RGBA as Float32Array.
-  function bleed(src, w, h, passes) {
+  // Returns straight RGBA as Float32Array. wrap: neighbours across the edges
+  // (tiling textures).
+  function bleed(src, w, h, passes, wrap) {
     const n = w * h, out = Float32Array.from(src);
     let have = new Uint8Array(n), cntHave = 0;
     for (let i = 0; i < n; i++) if (src[i * 4 + 3] > 0) { have[i] = 1; cntHave++; }
@@ -181,11 +186,12 @@
           if (have[i]) continue;
           let r = 0, g = 0, b = 0, c = 0;
           for (let dy = -1; dy <= 1; dy++) {
-            const yy = y + dy;
-            if (yy < 0 || yy >= h) continue;
+            let yy = y + dy;
+            if (wrap) yy = (yy + h) % h; else if (yy < 0 || yy >= h) continue;
             for (let dx = -1; dx <= 1; dx++) {
-              const xx = x + dx;
-              if ((!dx && !dy) || xx < 0 || xx >= w) continue;
+              let xx = x + dx;
+              if (!dx && !dy) continue;
+              if (wrap) xx = (xx + w) % w; else if (xx < 0 || xx >= w) continue;
               const j = yy * w + xx;
               if (!have[j]) continue;
               r += out[j * 4]; g += out[j * 4 + 1]; b += out[j * 4 + 2]; c++;

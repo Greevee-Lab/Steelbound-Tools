@@ -15,6 +15,12 @@
 // vendor.json with its SHA-256; listed files may be larger (up to 4 MB) and
 // skip the local patterns, because their content is pinned by the hash
 // (scripts/vendor-three.js rebuilds them from the official package).
+//
+// Binary data written as base64 text is refused everywhere - in one long line,
+// in blocks of shorter lines (BASE64_BLOCK characters together) and as the
+// sum of all base64-like tokens and number lists of a file (DATA_LIMIT). The only
+// exception: pinned vendor files that vendor.json lists under "data_files"
+// (the bundled upscale model). Python is allowed only in scripts/.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -25,7 +31,7 @@ const ROOT = path.resolve(__dirname, '..');
 const MAX_BYTES = 300 * 1024;
 const MAX_VENDOR_BYTES = 4 * 1024 * 1024;
 const VENDOR_DIR = /^(tools\/[a-z0-9-]+\/vendor\/[a-z0-9-]+)\/(.+)$/;
-const TEXT_EXT = new Set(['.md', '.txt', '.html', '.css', '.js', '.mjs', '.cjs', '.json', '.yml', '.yaml', '.svg']);
+const TEXT_EXT = new Set(['.md', '.txt', '.html', '.css', '.js', '.mjs', '.cjs', '.json', '.yml', '.yaml', '.svg', '.py']);
 const TEXT_NAMES = new Set(['LICENSE', '.gitignore', '.gitattributes', '.editorconfig', '.githooks/pre-push']);
 // Self-made icons only, as SVG, inside a tool's assets folder.
 const SVG_OK = /^tools\/[a-z0-9-]+\/assets\/[a-z0-9-]+\.svg$/;
@@ -46,6 +52,33 @@ const CONTENT_RULES = [
   ['embedded image', /data:image\/[a-z+]+;base64,/i],
   ['embedded blob', /[A-Za-z0-9+/]{2000,}={0,2}/],
 ];
+// a line that is only base64 (quotes, commas, + and ; around it are ignored)
+const BASE64_LINE = /^[\s"'`,+;]*[A-Za-z0-9+/]{16,}={0,2}[\s"'`,+;]*$/;
+const BASE64_BLOCK = 2000;
+// all data-like text of one file together, however it is split up: base64-like
+// tokens of 40+ characters plus numbers in lists of 16 or more; at most
+// DATA_LIMIT characters and numbers per file. A hex hash does not count when it
+// stands alone on its line with a context (sha/hash/digest/commit/checksum or
+// as a "key": "value" pair); at most MAX_HASHES of those per file.
+const DATA_TOKEN = /[A-Za-z0-9+/]{40,}={0,2}/g;
+const HEX_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const HASH_CONTEXT = /sha|hash|digest|commit|checksum|integrity|"[^"]*"\s*:\s*"[0-9a-f]{40,64}"/i;
+const MAX_HASHES = 512;
+const NUM_LIST = /(?:[-+]?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*,\s*){15,}[-+]?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)/g;
+const DATA_LIMIT = 4096;
+function dataAmount(text) {
+  let chars = 0, nums = 0, hashes = 0;
+  for (const line of text.split('\n')) {
+    const toks = line.match(DATA_TOKEN);
+    if (!toks) continue;
+    const single = toks.length === 1 && HEX_HASH.test(toks[0]) && HASH_CONTEXT.test(line);
+    if (single) hashes++;
+    else for (const m of toks) chars += m.length;
+  }
+  for (const m of text.match(NUM_LIST) || []) nums += m.split(',').length;
+  return { chars, nums, hashes };
+}
+const PY_OK = /^scripts\/[a-z0-9_-]+\.py$/;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const EMAIL_OK = /@(example\.(com|org|net)|users\.noreply\.github\.com)$/i;
 
@@ -93,16 +126,20 @@ function check(files, local) {
     const ext = path.extname(p).toLowerCase();
     const base = path.basename(p);
     if (!TEXT_EXT.has(ext) && !TEXT_NAMES.has(p) && !TEXT_NAMES.has(base)) { add(p, 'file type not allowed (only source code and text; no images, textures, packs, archives or executables)'); continue; }
+    if (ext === '.py' && !PY_OK.test(p)) add(p, 'Python files only in scripts/ (build and conversion scripts)');
     if (ext === '.svg' && !SVG_OK.test(p)) add(p, 'SVG allowed only as self-made icon in tools/<tool>/assets/');
     const buf = read();
-    let pinned = false;
+    let pinned = false, dataOk = false;
     const vm = p.match(VENDOR_DIR);
     if (vm && vm[2] !== 'vendor.json' && vm[2] !== 'README.md') {
       const man = vendors.get(vm[1]);
       const want = man && Object.prototype.hasOwnProperty.call(man.files, vm[2]) ? man.files[vm[2]] : null;
       if (!want) add(p, 'vendor file not listed in ' + vm[1] + '/vendor.json');
       else if (crypto.createHash('sha256').update(buf).digest('hex') !== want) add(p, 'vendor file differs from the SHA-256 in ' + vm[1] + '/vendor.json');
-      else pinned = true;
+      else {
+        pinned = true;
+        dataOk = Array.isArray(man.data_files) && man.data_files.indexOf(vm[2]) >= 0;
+      }
     } else if (/\/vendor\//.test(p) && !vm) add(p, 'vendor code only in tools/<tool>/vendor/<name>/');
     const limit = pinned ? MAX_VENDOR_BYTES : MAX_BYTES;
     if (buf.length > limit) add(p, 'file too large (' + buf.length + ' bytes, limit ' + limit + ')');
@@ -111,6 +148,21 @@ function check(files, local) {
     const text = buf.toString('utf8');
     if (ext === '.svg' && /<image\b|xlink:href\s*=\s*["']data:|href\s*=\s*["']data:/i.test(text)) add(p, 'SVG with embedded raster image');
     const lines = text.split(/\r?\n/);
+    // base64 in blocks of short lines
+    let run = 0, runStart = 0, reported = false;
+    const endRun = () => {
+      if (run >= BASE64_BLOCK && !dataOk && !reported) { add(p, 'embedded blob (base64 block of ' + run + ' characters)', runStart + 1); reported = true; }
+      run = 0;
+    };
+    lines.forEach((ln, i) => {
+      if (BASE64_LINE.test(ln)) { if (!run) runStart = i; run += ln.replace(/[^A-Za-z0-9+/=]/g, '').length; } else endRun();
+    });
+    endRun();
+    if (!dataOk && !reported) {
+      const d = dataAmount(text);
+      if (d.chars + d.nums > DATA_LIMIT) add(p, 'embedded data (' + d.chars + ' characters of base64-like text and ' + d.nums + ' listed numbers, at most ' + DATA_LIMIT + ' per file)');
+      else if (d.hashes > MAX_HASHES) add(p, 'embedded data (' + d.hashes + ' hex hashes, at most ' + MAX_HASHES + ' per file)');
+    }
     lines.forEach((ln, i) => {
       for (const [why, re] of CONTENT_RULES) if (re.test(ln)) add(p, why, i + 1);
       for (const m of ln.match(EMAIL) || []) if (!EMAIL_OK.test(m) && p !== 'LICENSE') add(p, 'e-mail address ' + m, i + 1);

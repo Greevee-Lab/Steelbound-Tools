@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pro.css - guide, context help, inspect dialog (compare, tile, game view, quality) and quality report. */
+.qhelp { padding: 0 6px; min-width: 22px; height: 22px; line-height: 20px; border-radius: 11px; font-size: 0.85em; font-weight: 700; color: var(--accent2); background: transparent; }
+.qhelp.wide { border-radius: var(--radius); height: auto; padding: 4px 9px; font-weight: 400; text-align: left; }
+button.linkish { background: none; border: none; color: var(--accent2); text-decoration: underline; padding: 0; }
+dialog.wide { width: min(1300px, 96vw); }
+.guide { display: grid; grid-template-columns: 260px 1fr; gap: 16px; height: min(72vh, 820px); }
+#gToc { display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+#gToc h3 { margin: 0 0 6px; }
+#gToc button { text-align: left; }
+#gToc button.active { border-color: var(--accent); background: #3b3220; }
+#gBody { overflow: auto; padding-right: 8px; line-height: 1.5; }
+#gBody h2 { margin-top: 0; }
+#gBody h4 { margin: 16px 0 4px; color: var(--accent2); }
+#gBody h4.hit { outline: 1px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+.guide-tip { background: #23331f; border-left: 3px solid var(--ok); padding: 6px 10px; border-radius: 4px; }
+.guide-warn { background: #3a2f18; border-left: 3px solid var(--warn); padding: 6px 10px; border-radius: 4px; }
+nav.tabs { display: flex; gap: 4px; margin: 8px 0; }
+nav.tabs button.active { border-color: var(--accent); background: #3b3220; }
+.cmpview { position: relative; overflow: auto; height: min(62vh, 760px); background: #000 repeating-conic-gradient(#3a3a3a 0 25%, #2a2a2a 0 50%) 0 0 / 16px 16px; border-radius: var(--radius); }
+.cmpview.dark { background: #0c0d0e; }
+.cmpstack { position: relative; display: inline-block; }
+.cmpstack canvas { display: block; image-rendering: pixelated; }
+.cmpstack canvas + canvas { position: absolute; left: 0; top: 0; }
+.cmpline { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent2); pointer-events: none; }
+.cmpview.fit .cmpstack canvas { max-width: 100%; }
+.tileview { overflow: auto; height: min(62vh, 760px); background: #000; border-radius: var(--radius); }
+.tileview canvas { display: block; image-rendering: pixelated; }
+.mips { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; overflow: auto; max-height: 64vh; padding: 8px; background: repeating-conic-gradient(#3a3a3a 0 25%, #2a2a2a 0 50%) 0 0 / 16px 16px; border-radius: var(--radius); }
+.mips.dark { background: #0c0d0e; }
+.mips figure { margin: 0; text-align: center; }
+.mips figcaption { font-size: 0.8em; color: var(--muted); }
+.mips canvas { image-rendering: pixelated; display: block; }
+.qlist { max-height: 52vh; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
+.qrow { display: grid; grid-template-columns: 20px 150px 50px 1fr; gap: 8px; align-items: start; padding: 4px 6px; background: var(--panel2); border-radius: 4px; cursor: pointer; border: 1px solid transparent; }
+.qrow:hover { border-color: var(--accent); }
+.light { width: 14px; height: 14px; border-radius: 7px; margin-top: 2px; display: inline-block; }
+.light.green { background: var(--ok); } .light.yellow { background: var(--warn); } .light.red { background: var(--bad); }
+.qissues div { font-size: 0.92em; }
+.qissues div.red { color: #f3b9b3; } .qissues div.yellow { color: #f1d58f; } .qissues div.green { color: #bfe8c4; }
+#bPartsTable td.muted { color: var(--muted); }
+.gbparts { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; margin: 6px 0; }
+.gbparts > p { grid-column: 1 / -1; margin: 0; }
+.gbparts input { width: 100%; }

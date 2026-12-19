@@ -1,0 +1,19 @@
+{
+  "name": "Real-ESRGAN realesr-general-x4v3 (upscale model)",
+  "version": "v0.2.5.0",
+  "license": "BSD-3-Clause",
+  "source": {
+    "weights": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth",
+    "weights_sha256": "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292",
+    "license": "https://github.com/xinntao/Real-ESRGAN/blob/v0.2.5.0/LICENSE",
+    "onnx_sha256": "8c666804b75134fa293d0833c31dd5801ab271ddbc6ba651c20207fcedbb3a80"
+  },
+  "made_by": "scripts/convert-realesr-general-x4v3.py, scripts/vendor-model.js",
+  "files": {
+    "realesr-general-x4v3.onnx.js": "64e7f738225c868627707d556ce29ab13fbe3510ea18547361c6fa5b43f9bd93",
+    "LICENSE": "4a699ec4863d96a91fc265948a0c90033f7e8735d515524dcf3444736406e0c2"
+  },
+  "data_files": [
+    "realesr-general-x4v3.onnx.js"
+  ]
+}

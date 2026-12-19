@@ -485,6 +485,7 @@
     const badges = el('div', { class: 'badges' }, [
       cpu ? el('span', { class: 'badge lock', text: 'locked' }) : null,
       (n.note || n.tags.length) ? el('span', { class: 'badge note', text: '✎' }) : null,
+      SLOTS.some((sl) => (S.vmeta[vk(g, e.hash, sl)] || {}).ai) ? el('span', { class: 'badge ai', text: 'AI', title: 'made with the AI upscaler' }) : null,
       el('span', { class: 'badge' + (hasVar(g, e.hash, 'x2') ? ' on' : ''), text: '2×' }),
       el('span', { class: 'badge' + (hasVar(g, e.hash, 'x4') ? ' on' : ''), text: '4×' }),
     ]);
@@ -625,6 +626,7 @@
       if (e.alphaKind !== 'none' && m.alpha === 'none') w.push('The original uses transparency, your image is fully opaque. "use original alpha" copies it.');
       if (fmt === 'BC1' && m.alpha !== 'none') w.push('BC1 drops transparency – choose BC3 or RGBA8.');
       if (hudBc1(e, m, mode)) w.push(HUD_HINT);
+      if (m.ai) w.push('AI made – the pack is marked "AI used".');
       if (m.derived) w.push('Scaled from the original (game artwork) – keep such packs for yourself.');
       if (m.note) w.push(m.note);
       warn.textContent = w.join(' ') || 'OK – fits ' + e.w + ' × ' + e.h + ' × ' + FACTOR[slot] + '.';
@@ -681,7 +683,7 @@
         busy('Scaling…');
         await tick();
         const data = SC.resize(v4.data, v4.w, v4.h, e.w * 2, e.h * 2, 'auto');
-        await putVariant(g, e.hash, 'x2', data, e.w * 2, e.h * 2, { kind: m4.kind, derived: m4.derived, source: 'from 4×', fmt: m ? m.fmt : m4.fmt });
+        await putVariant(g, e.hash, 'x2', data, e.w * 2, e.h * 2, { kind: m4.kind, derived: m4.derived, ai: !!m4.ai, source: 'from 4×', fmt: m ? m.fmt : m4.fmt });
       } else if (act === 'fmt' && m) {
         m.fmt = val;
         const v = await ST.Variants.get(g, e.hash, slot);
@@ -752,6 +754,7 @@
     $('bHud').hidden = !hud;
     $('bHud').textContent = hudText(hud);
     $('bGo').disabled = !items.length;
+    if (globalThis.SBTS.partsUi) globalThis.SBTS.partsUi.summary(); // split into parts
   }
   // Pack projects: the id stays, the version goes up with every build (the
   // launcher matches updates by id). Kept in this browser only.
@@ -850,16 +853,19 @@
     const hud = hudCount(scopeItems(), mode);
     const items = scopeItems().map((e) => {
       const variants = {};
-      let derived = false;
+      let derived = false, ai = false;
       for (const slot of SLOTS) {
         const m = S.vmeta[vk(g, e.hash, slot)];
         if (!m) continue;
         derived = derived || !!m.derived;
-        variants[slot] = { fmt: fmtFor(m, mode), load: async () => { const v = await variantRGBA(g, e.hash, slot); return { rgba: v.data, w: v.w, h: v.h }; } };
+        ai = ai || !!m.ai;
+        variants[slot] = { fmt: fmtFor(m, mode), w: m.w, h: m.h, load: async () => { const v = await variantRGBA(g, e.hash, slot); return { rgba: v.data, w: v.w, h: v.h }; } };
       }
-      return { hash: e.hash, category: catOf(e), kind: derived ? 'mixed' : 'manual', priority: prio, orig: { w: e.w, h: e.h, fmt: e.fmt || undefined }, variants };
+      return { hash: e.hash, category: catOf(e), kind: ai ? 'ai' : derived ? 'mixed' : 'manual', priority: prio, orig: { w: e.w, h: e.h, fmt: e.fmt || undefined }, variants };
     });
     if (!items.length) return;
+    // big packs as several parts
+    if ($('bSplit').checked) { await globalThis.SBTS.partsUi.build(meta, items, { gbUrl: gbr.url, hud }); return; }
     try {
       busy('Building pack…', 0);
       const r = await P.buildPack(meta, items, { yieldFn: tick, onProgress: (d, t, what) => busy('Encoding ' + what + ' (' + d + '/' + t + ')…', d / t) });
@@ -906,6 +912,7 @@
     $('sCredits').value = ST.Prefs.get('credits', {})[m.id] || m.author || '';
     $('sSubmit').value = ST.Prefs.get('gbSubmit.' + game, SH.GB_SUBMIT_DEFAULT[game]) || '';
     for (const r of document.querySelectorAll('input[name=sAi]')) r.checked = false; // asked every time
+    if (res.entries.some((x) => x && x.kind === 'ai')) $('sAiYes').checked = true; // made with the studio's AI upscaler
     $('sPack').textContent = fileName + ' · ' + m.name + ' ' + m.version + ' · ' + GAME_NAME[game] + ' · ' + res.entries.length + ' textures · ' +
       (blob.size / 1048576).toFixed(1) + ' MB · check ' + res.verdict.toUpperCase();
     $('sResult').hidden = true;
@@ -917,6 +924,7 @@
   function renderShareChecks() {
     const sh = S.share;
     if (!sh) return;
+    if (sh.parts) { globalThis.SBTS.partsUi.renderShareChecks(); return; }
     const inp = shareInput();
     const stats = SH.packStats(sh.m, sh.res.entries, sh.blob.size);
     const chk = SH.shareCheck(sh.m, sh.res.verdict, stats, inp);
@@ -930,8 +938,8 @@
     if (chk.errors.length || chk.warnings.length) box.append(f);
     const split = SH.splitSuggestion(sh.m, stats);
     if (split) {
-      box.append(el('p', { class: 'muted', text: 'Large pack (' + (stats.size / 1048576).toFixed(0) + ' MB). Consider sharing smaller packs by category, each with its own id: ' +
-        split.map((p) => p.id + ' (' + p.label + ', ' + p.count + ')').join(', ') + '.' }));
+      box.append(el('p', { class: 'muted', text: 'Large pack (' + (stats.size / 1048576).toFixed(0) + ' MB). If it is too big for one upload, build it again with Build pack › Split into parts (' +
+        split.map((p) => p.label + ' ' + p.count).join(', ') + ').' }));
     }
     const sub = inp.submitUrl;
     box.append(el('p', { id: 'sSubmitInfo' }, sub ? [document.createTextNode('Submission page: '), extLink(sub, 'Open GameBanana in the browser')]
@@ -946,6 +954,7 @@
   async function doShare() {
     const sh = S.share;
     if (!sh) return;
+    if (sh.parts) { await globalThis.SBTS.partsUi.doShare(); return; }
     const inp = Object.assign(shareInput(), { year: new Date().getFullYear() });
     let r;
     try {
@@ -1322,7 +1331,7 @@
           if (!v || typeof v.file !== 'string' || !zr.has(v.file)) continue;
           try {
             const img = DDS.decodeDDSLevel0(await zr.read(v.file));
-            await putVariant(g, e.hash, slot, img.data, img.w, img.h, { kind: e.kind || 'manual', derived: e.kind === 'mixed' || e.kind === 'ai', source: 'from pack', fmt: ['RGBA8', 'BC1', 'BC3'].indexOf(v.fmt) >= 0 ? v.fmt : 'auto' });
+            await putVariant(g, e.hash, slot, img.data, img.w, img.h, { kind: e.kind || 'manual', derived: e.kind === 'mixed' || e.kind === 'ai', ai: e.kind === 'ai', source: 'from pack', fmt: ['RGBA8', 'BC1', 'BC3'].indexOf(v.fmt) >= 0 ? v.fmt : 'auto' });
             n++;
           } catch (er) { skipped++; }
           busy('Reading pack… ' + n, undefined);
@@ -1457,17 +1466,21 @@
     $('bGb').addEventListener('input', updateVerHint);
     // share on GameBanana (files only, no network)
     $('btnShare').addEventListener('click', () => $('shareInput').click());
-    $('shareInput').addEventListener('change', (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) openShare(f, f.name); });
+    $('shareInput').addEventListener('change', (ev) => {
+      const fs = Array.from(ev.target.files);
+      ev.target.value = '';
+      if (fs.length) globalThis.SBTS.partsUi.openShareFiles(fs); // parts of a pack, or one pack (back to openShare)
+    });
     $('sGo').addEventListener('click', doShare);
     $('sClose').addEventListener('click', () => $('shareDlg').close());
     for (const r of document.querySelectorAll('input[name=sAi]')) r.addEventListener('change', renderShareChecks);
     $('sCredits').addEventListener('input', () => {
       const c = ST.Prefs.get('credits', {});
-      if (S.share && S.share.m) { c[S.share.m.id] = $('sCredits').value; ST.Prefs.set('credits', c); }
+      if (S.share && S.share.m) { c[S.share.id || S.share.m.id] = $('sCredits').value; ST.Prefs.set('credits', c); }
     });
     $('sGb').addEventListener('input', () => {
       const r = SH.normGbUrl($('sGb').value);
-      if (!r.error && S.share && S.share.m) ST.Prefs.set('projects', SH.setProjectGb(projects(), S.share.m.id, r.url));
+      if (!r.error && S.share && S.share.m) ST.Prefs.set('projects', SH.setProjectGb(projects(), S.share.id || S.share.m.id, r.url));
       renderShareChecks();
     });
     $('sSubmit').addEventListener('input', () => {
@@ -1544,6 +1557,25 @@
       if (h) { $('btnReopen').hidden = false; $('btnReopen').textContent = 'Reopen "' + h.name + '"'; }
     } catch (e) { /* no stored handle */ }
   }
-  globalThis.SBTS.app = { state: S };
+  // open a texture by hash (quality report), clearing filters that hide it
+  function openByHash(hash) {
+    let i = S.filtered.findIndex((e) => e.hash === hash);
+    if (i < 0) {
+      $('fSearch').value = hash; $('fState').value = ''; $('fAlpha').value = ''; $('fSize').value = '';
+      ST.Prefs.set('catsOff', ['cpu']);
+      buildFilterOptions();
+      applyFilters();
+      i = S.filtered.findIndex((e) => e.hash === hash);
+    }
+    if (i >= 0) openDetail(i);
+    return i >= 0;
+  }
+  // for the AI upscaler (upscale-ui.js)
+  globalThis.SBTS.app = { state: S, studio: { G, curEntry, catOf, origRGBA, variantRGBA, putVariant, hasVar, vk, toggleSel, saveSel, saveVmeta, refreshCard,
+    updateStatus, renderDetail, applyFilters, busy, toast, startJob, endJob, scopeEntries, needGame, tick, errText, el, download, FACTOR } };
+  // functions for guide.js, parts-ui.js and quality-ui.js
+  globalThis.SBTS.app.ui = { el, busy, toast, download, tick, errText, showFindings, writeFolder, projects, fillProjects, extLink, scopeItems, shareInput, openShare,
+    curEntry, origRGBA, variantRGBA, putVariant, refreshCard, updateStatus, renderDetail, openByHash, fmtFor, catOf, toggleSel,
+    vmeta: (g, h, s) => S.vmeta[vk(g, h, s)], hasAny, G, GAME_NAME, SLOTS, FACTOR };
   start();
 })();

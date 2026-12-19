@@ -18,12 +18,13 @@ test('release zip: one folder, start.html, no tests or cli, every loaded file pr
   const base = 'Steelbound-Texture-Studio-' + r.version + '/';
   assert.ok(names.every((n) => n.startsWith(base)), 'all entries in one folder');
   const rel = names.map((n) => n.slice(base.length));
-  for (const must of ['start.html', 'README.md', 'LICENSE', 'HOW TO START.txt', 'css/studio.css', 'js/app/app.js', 'js/core/zip.js', 'assets/icon.svg']) {
+  for (const must of ['start.html', 'README.md', 'LICENSE', 'HOW TO START.txt', 'css/studio.css', 'js/app/app.js', 'js/core/zip.js', 'assets/icon.svg',
+    'MODELS.md', 'js/core/upscale-onnx.js', 'js/app/upscale-ui.js', 'vendor/realesrgan/realesr-general-x4v3.onnx.js', 'vendor/realesrgan/LICENSE', 'vendor/realesrgan/vendor.json']) {
     assert.ok(rel.includes(must), 'contains ' + must);
   }
   assert.ok(!rel.includes('index.html'), 'no index.html');
   assert.ok(!rel.some((n) => n.startsWith('tests/') || n.startsWith('cli/')), 'no tests or cli');
-  assert.ok(rel.every((n) => n === 'LICENSE' || /\.(html|css|js|svg|md|txt)$/.test(n)), 'text files only');
+  assert.ok(rel.every((n) => n === 'LICENSE' || /^vendor\/[a-z0-9-]+\/(LICENSE|vendor\.json)$/.test(n) || /\.(html|css|js|svg|md|txt)$/.test(n)), 'text files only');
   const sums = fs.readFileSync(path.join(path.dirname(r.zipPath), 'SHA256SUMS'), 'utf8');
   assert.ok(sums.split('\n').includes(r.sha256 + '  ' + r.zipName), 'SHA256SUMS lists the zip');
 });

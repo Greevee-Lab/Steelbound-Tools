@@ -4,11 +4,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Everything runs locally: no network access at all (connect-src 'none'). -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<!-- Everything runs locally: no network access at all (connect-src 'none'). worker-src blob: only for the
+     upscale worker, which the page builds from its own scripts (file:// pages may not start workers from files). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src blob:; style-src 'self'; img-src 'self' blob: data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Steelbound Texture Studio</title>
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="css/studio.css">
+<link rel="stylesheet" href="css/upscale.css">
+<link rel="stylesheet" href="css/pro.css">
 </head>
 <body>
 <header id="top">
@@ -35,6 +38,16 @@
       <button id="btnBulkExport" title="Save the originals as PNG files for an external upscaler">Export originals…</button>
       <button id="btnBulkImport" title="Bring upscaled PNG files back (matched by the hash in the file name)">Import upscaled folder…</button>
       <button id="btnBulkScale" title="Sharp scale the shown or selected textures">Sharp scale many…</button>
+      <button id="btnBulkAi" title="Upscale the shown or selected textures with an AI model, offline, with settings per category">AI upscale many…</button>
+      <button class="qhelp wide" data-guide="upscale#external" title="Guide: external upscalers">? Guide: upscaling many textures</button>
+    </div>
+  </details>
+  <details class="menu" id="modelsMenu">
+    <summary title="Upscale models for the built-in AI upscaler">Models</summary>
+    <div class="menu-body">
+      <button id="btnModelAdd" title="Add your own upscale model (.onnx file)">Add model file…</button>
+      <button id="btnModels">Manage models…</button>
+      <button id="btnModelGuide">Where to get models…</button>
     </div>
   </details>
   <details class="menu">
@@ -42,12 +55,14 @@
     <div class="menu-body">
       <button id="btnLoadPack">Load a pack into the workspace…</button>
       <button id="btnShare" title="Prepare the upload files for GameBanana from a .sbpack (offline)">Prepare a pack for GameBanana…</button>
-      <input id="shareInput" type="file" accept=".sbpack" hidden>
+      <input id="shareInput" type="file" accept=".sbpack" multiple hidden>
       <input id="loadPackInput" type="file" accept=".sbpack" hidden>
       <button id="btnNotesExport">Export notes &amp; tags…</button>
       <button id="btnNotesImport">Import notes &amp; tags…</button>
       <input id="notesInput" type="file" accept=".json" hidden>
       <button id="btnClearWork">Remove all my images for this game…</button>
+      <button id="btnQuality" title="Check all textures with your images against the originals">Quality report…</button>
+      <button id="btnGuide">Guide</button>
       <button id="btnHelp">Help</button>
     </div>
   </details>
@@ -96,6 +111,7 @@
         <li>Select what goes into the pack (for example only the cockpit) and press <b>Build pack…</b>.</li>
         <li>Add the <code>.sbpack</code> on the launcher's <b>Packs</b> page.</li>
       </ol>
+      <p><button id="wGuide" class="linkish">Guide: first pack in 10 minutes, upscaling, quality, big packs in parts</button></p>
       <p class="muted">The studio contains no game data. It only reads your own game image or dump folder, on your computer.</p>
     </div>
     <div id="grid" role="list"></div>
@@ -123,6 +139,9 @@
     </select>
     <label class="inline"><input type="checkbox" id="dCompressed"> show compressed result</label>
     <label class="inline"><input type="checkbox" id="dDark"> dark background</label>
+    <button id="dAi" title="Upscale this texture with an AI model, offline in this browser">AI upscale…</button>
+    <button id="dInspect" title="Compare, tile preview, game view and quality checks">Inspect…</button>
+    <button type="button" class="qhelp" data-guide="factor#slots" title="Guide: 2× and 4× slots">?</button>
     <span class="spacer"></span>
     <label class="inline">Category in pack <select id="dCat"></select></label>
   </div>
@@ -133,13 +152,14 @@
       <div class="pacts"><button data-act="savepng">Save PNG</button></div>
     </figure>
     <figure class="panel" data-slot="x2">
-      <figcaption>2× <span class="pinfo"></span></figcaption>
+      <figcaption>2× <span class="pinfo"></span> <button type="button" class="qhelp" data-guide="upscale#sharp" title="Guide: Sharp scale methods">?</button></figcaption>
       <div class="view"><canvas></canvas><div class="emptyslot">empty – drop a PNG here</div></div>
       <div class="pacts">
         <button data-act="import">Import PNG…</button>
         <select data-act="scale" title="Sharp scale the original (classic pixel methods, no AI)">
-          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option><option value="crisp">Keep text crisp (text, HUD)</option>
+          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option><option value="crisp">Keep text crisp (text, HUD)</option><option value="lanczos">Lanczos (smooth, sharper)</option><option value="xbr">xBR-style (clean diagonal edges)</option>
         </select>
+        <select data-fx="1" title="Classic filters on your image (no AI)"><option value="">Filter…</option><option value="sharpen1">Sharpen (light)</option><option value="sharpen2">Sharpen (strong)</option><option value="denoise1">Reduce noise (light)</option><option value="denoise2">Reduce noise (strong)</option></select>
         <button data-act="from4">From 4×</button>
         <select data-act="fmt" title="Format in the pack"><option value="auto">auto</option><option value="RGBA8">RGBA8 lossless</option><option value="BC1">BC1</option><option value="BC3">BC3</option></select>
         <select data-act="alpha" title="Transparency"><option value="">alpha…</option><option value="copy">use original alpha</option><option value="drop">make opaque</option><option value="smooth">smooth alpha edges</option></select>
@@ -149,13 +169,14 @@
       <p class="pwarn"></p>
     </figure>
     <figure class="panel" data-slot="x4">
-      <figcaption>4× <span class="pinfo"></span></figcaption>
+      <figcaption>4× <span class="pinfo"></span> <button type="button" class="qhelp" data-guide="upscale#sharp" title="Guide: Sharp scale methods">?</button></figcaption>
       <div class="view"><canvas></canvas><div class="emptyslot">empty – drop a PNG here</div></div>
       <div class="pacts">
         <button data-act="import">Import PNG…</button>
         <select data-act="scale" title="Sharp scale the original (classic pixel methods, no AI)">
-          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option><option value="crisp">Keep text crisp (text, HUD)</option>
+          <option value="">Sharp scale…</option><option value="nearest">Nearest (blocky, exact)</option><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option><option value="crisp">Keep text crisp (text, HUD)</option><option value="lanczos">Lanczos (smooth, sharper)</option><option value="xbr">xBR-style (clean diagonal edges)</option>
         </select>
+        <select data-fx="1" title="Classic filters on your image (no AI)"><option value="">Filter…</option><option value="sharpen1">Sharpen (light)</option><option value="sharpen2">Sharpen (strong)</option><option value="denoise1">Reduce noise (light)</option><option value="denoise2">Reduce noise (strong)</option></select>
         <select data-act="fmt" title="Format in the pack"><option value="auto">auto</option><option value="RGBA8">RGBA8 lossless</option><option value="BC1">BC1</option><option value="BC3">BC3</option></select>
         <select data-act="alpha" title="Transparency"><option value="">alpha…</option><option value="copy">use original alpha</option><option value="drop">make opaque</option><option value="smooth">smooth alpha edges</option></select>
         <button data-act="savepng">Save PNG</button>
@@ -190,7 +211,7 @@
         </select></label>
       <label class="field"><span>Other license</span><input id="bLicenseCustom" disabled placeholder="license name"></label>
       <label class="field"><span>Game</span><input id="bGame" readonly></label>
-      <label class="field"><span>Format</span>
+      <label class="field"><span>Format <button type="button" class="qhelp" data-guide="mistakes#formats" title="Guide: BC1, BC3, RGBA8">?</button></span>
         <select id="bCompress">
           <option value="bc">compressed (BC1 / BC3, small)</option>
           <option value="lossless">lossless (RGBA8, sharpest, large)</option>
@@ -199,9 +220,14 @@
         <select id="bScope"><option value="sel">selected textures</option><option value="all">all textures with my images</option></select></label>
       <label class="field"><span>Priority</span>
         <select id="bPriority"><option value="normal">normal</option><option value="fallback">fallback (other packs win)</option></select></label>
+      <div class="field"><span>Big packs <button type="button" class="qhelp" data-guide="parts" title="Guide: big packs in parts">?</button></span>
+        <div class="row"><label class="inline"><input type="checkbox" id="bSplit"> Split into parts</label>
+        <label class="inline">Max size per part (MB) <input id="bSplitMb" type="number" min="0.05" step="any" value="1400" size="7"></label></div></div>
     </div>
+    <p id="bParts" class="summary" hidden></p>
     <label class="field"><span>Description</span><textarea id="bDesc" rows="2" maxlength="500"></textarea></label>
     <label class="field"><span>Your GameBanana page (optional, after the first upload)</span><input id="bGb" maxlength="80" placeholder="https://gamebanana.com/mods/123456"></label>
+    <div id="bGbParts" class="gbparts" hidden></div>
     <p id="bVerHint" class="warn" hidden></p>
     <p id="bSummary" class="summary"></p>
     <p id="bDerived" class="warn" hidden></p>
@@ -222,6 +248,7 @@
     <label class="field"><span>Your GameBanana page (for updates)</span><input id="sGb" maxlength="80" placeholder="https://gamebanana.com/mods/123456"></label>
     <label class="field"><span>Submission page of the game (optional)</span><input id="sSubmit" maxlength="300" placeholder="https://gamebanana.com/…"></label>
   </div>
+  <div id="sGbParts" class="gbparts" hidden></div>
   <div id="sChecks"></div>
   <div class="actions"><button id="sGo" class="primary">Prepare files…</button><button id="sClose">Close</button></div>
   <div id="sResult" hidden></div>
@@ -275,7 +302,7 @@
   <p class="muted">Makes 2× / 4× images from the originals with classic pixel methods (no AI) – a quick starting point for many textures at once.</p>
   <div class="grid2">
     <label class="field"><span>Textures</span><select id="kScope"><option value="shown">shown (current filter)</option><option value="sel">selected</option></select></label>
-    <label class="field"><span>Method</span><select id="kMethod"><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option><option value="nearest">Nearest (blocky, exact)</option><option value="crisp">Keep text crisp (text, HUD)</option></select></label>
+    <label class="field"><span>Method</span><select id="kMethod"><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option><option value="nearest">Nearest (blocky, exact)</option><option value="crisp">Keep text crisp (text, HUD)</option><option value="lanczos">Lanczos (smooth, sharper)</option><option value="xbr">xBR-style (clean diagonal edges)</option></select></label>
     <div class="field"><span>Slots</span><div class="row"><label class="inline"><input type="checkbox" id="kX2" checked> 2×</label><label class="inline"><input type="checkbox" id="kX4" checked> 4×</label></div></div>
     <span></span>
     <label class="inline"><input type="checkbox" id="kCrisp" checked> "Keep text crisp" for HUD &amp; fonts</label>
@@ -307,19 +334,178 @@ tex_dump_dir=D:/SteelboundTextures</pre>
     <p>Open the folder here. Click a texture: the original is on the left, your 2× and 4× versions on the right. A 2× image must be exactly twice the original size, 4× four times. Other sizes with the same shape are resized for you. Textures marked <i>Not replaceable</i> are written by the game while it runs (movies, text layers); the game never swaps them.</p>
     <p><b>Sharp scale</b> creates a starting point from the original with classic pixel methods (no AI). Export it with <b>Save PNG</b>, paint over it in any image editor and import it again. Scaled originals are still the game's artwork: keep packs made only from them for yourself.</p>
     <p>For text and HUD use <i>Keep text crisp</i>; for cut-out icons with hard edges use <i>alpha… › smooth alpha edges</i>. Save such textures as BC3 (or RGBA8): BC1 only keeps hard 1-bit edges.</p>
-    <p>Optional: you can upscale with an external AI tool of your choice and import the result as PNG. Nothing like that is bundled here.</p>
+    <p><b>AI upscale…</b> (in the texture view) runs an upscale model on the texture, offline in this browser – on the graphics card when the browser offers WebGPU, otherwise (slower) on the processor. The studio comes with one general model (Real-ESRGAN General x4v3); add your own <code>.onnx</code> models with <b>Models › Add model file…</b> (<b>Models › Where to get models…</b> explains where to find them and what to look for). Results are marked as AI made. You can also upscale with an external tool of your choice and import the result as PNG.</p>
     <h3>Many textures at once</h3>
-    <p><b>Bulk › Export originals…</b> saves the shown, selected or all textures as <code>&lt;hash&gt;.png</code> with a <code>manifest.json</code> and <code>HOW-TO-UPSCALE.txt</code>. Upscale them with any tool you like (keep the hash in the file names), then use <b>Bulk › Import upscaled folder…</b>: files are matched by the hash, the factor comes from the size, the original transparency is put back when the upscaler dropped it, and a report lists everything that was imported, skipped or refused. <b>Bulk › Sharp scale many…</b> applies a pixel method to many textures (text and HUD with <i>Keep text crisp</i>).</p>
+    <p><b>Bulk › Export originals…</b> saves the shown, selected or all textures as <code>&lt;hash&gt;.png</code> with a <code>manifest.json</code> and <code>HOW-TO-UPSCALE.txt</code>. Upscale them with any tool you like (keep the hash in the file names), then use <b>Bulk › Import upscaled folder…</b>: files are matched by the hash, the factor comes from the size, the original transparency is put back when the upscaler dropped it, and a report lists everything that was imported, skipped or refused. <b>Bulk › Sharp scale many…</b> applies a pixel method to many textures (text and HUD with <i>Keep text crisp</i>). <b>Bulk › AI upscale many…</b> runs an AI model over the shown or selected textures, with a setting per category (by default: HUD &amp; fonts <i>Keep text crisp</i>, ground with wrapped edges so it still tiles, everything else the model).</p>
     <h3>3. Build and install</h3>
     <p>Tick <b>in pack</b> for the textures you want (or filter, for example <i>Cockpit</i>, and use <b>Select shown</b>), then <b>Build pack…</b>. The pack is checked right away with the launcher's rules. In the launcher open <b>Packs</b>, use <b>+ Add pack…</b> or drop the file onto the window, and pick the texture detail 2× or 4×.</p>
     <h3>4. Share on GameBanana (optional)</h3>
     <p>After a green build press <b>Prepare for GameBanana…</b> (or <b>▾ › Prepare a pack for GameBanana…</b> for an existing <code>.sbpack</code>). Answer <i>AI used?</i>, check the credits and pick a folder. The studio writes <code>&lt;id&gt;-&lt;version&gt;.zip</code> (your pack with README and LICENSE – the file you upload), <code>description_en.txt</code> to paste, preview images made only from your own textures, and <code>checklist.txt</code>. Then upload the zip yourself on GameBanana. Steelbound does not provide or host texture packs.</p>
     <p>After the first upload copy the address of your mod page (<code>https://gamebanana.com/mods/…</code>) into the studio. Later versions carry it in the pack, so launchers can match manual installs and offer updates. For an update keep the pack id, press <b>+ patch</b> or <b>+ minor</b>, build, prepare again and upload the new zip on the same page.</p>
     <p>Packs made mostly from scaled original artwork get a warning: check GameBanana's rules and declare AI usage there. You are responsible for what you upload.</p>
+    <h3>5. Big packs, quality, more help</h3>
+    <p>Too big for one upload? Tick <b>Split into parts</b> in <b>Build pack…</b>: the studio builds several complete packs (Part 1, Part 2, …) below the size you set and prepares all of them for GameBanana. <b>Inspect…</b> in the detail view compares your image with the original, shows it tiled and as the game shows it from a distance; <b>More › Quality report…</b> checks all your images. <b>More › Guide</b> explains all of this step by step; the small <b>?</b> buttons open the matching chapter.</p>
     <h3>Privacy</h3>
     <p>The studio runs entirely in your browser and has no network access. Your images and notes are stored in this browser only (IndexedDB / local storage).</p>
   </div>
   <div class="actions"><button id="hClose">Close</button></div>
+</dialog>
+
+<dialog id="aiDlg">
+  <h2>AI upscale</h2>
+  <p class="muted">Runs an upscale model on this texture, offline in this browser (on the graphics card when WebGPU is available). Results are marked as AI made.</p>
+  <div class="grid2">
+    <label class="field"><span>Model</span><select id="aModel"></select></label>
+    <label class="field"><span>Put the result into</span><select id="aSlot"><option value="both">2× and 4×</option><option value="x4">4×</option><option value="x2">2×</option></select></label>
+    <label class="field"><span>Transparency</span><select id="aAlpha"><option value="auto">scale smoothly (cut-outs stay hard)</option><option value="orig">original alpha, scaled</option><option value="ai">through the model too (slower)</option></select></label>
+    <label class="inline"><input type="checkbox" id="aWrap"> tiling texture: wrap the edges (no seams when it repeats)</label>
+    <label class="field"><span>Strength <output id="aStrengthV">100 %</output></span><input id="aStrength" type="range" min="0" max="100" step="5" value="100" title="100 % = model result, less = mixed with a smooth classic result (more faithful)"></label>
+    <label class="field"><span>Sharpen <output id="aSharpenV">0 %</output></span><input id="aSharpen" type="range" min="0" max="100" step="5" value="0"></label>
+  </div>
+  <p id="aInfo" class="muted small"></p>
+  <div class="aiprev">
+    <figure><figcaption>Original</figcaption><div class="aview"><canvas id="aPrevO"></canvas></div></figure>
+    <figure><figcaption id="aPrevCap">Result</figcaption><div class="aview"><canvas id="aPrevR"></canvas></div></figure>
+  </div>
+  <div class="aprog" id="aProg" hidden><progress id="aBar" max="1" value="0"></progress> <span id="aProgText"></span> <button id="aCancel">Cancel</button></div>
+  <div class="actions"><button id="aRun" class="primary">Upscale</button><button id="aApply" disabled>Use result</button><button id="aClose">Close</button></div>
+</dialog>
+
+<dialog id="aiManyDlg">
+  <h2>AI upscale many textures</h2>
+  <p class="muted">Runs an upscale model over many textures, one after the other, offline in this browser. Pick per category what to use. Results are marked as AI made (classic methods are not).</p>
+  <div class="grid2">
+    <label class="field"><span>Textures</span><select id="mScope"><option value="shown">shown (current filter)</option><option value="sel">selected</option></select></label>
+    <label class="field"><span>Model</span><select id="mModel"></select></label>
+    <div class="field"><span>Slots</span><div class="row"><label class="inline"><input type="checkbox" id="mX2" checked> 2×</label><label class="inline"><input type="checkbox" id="mX4" checked> 4×</label></div></div>
+    <label class="field"><span>Transparency</span><select id="mAlpha"><option value="auto">scale smoothly (cut-outs stay hard)</option><option value="orig">original alpha, scaled</option><option value="ai">through the model too (slower)</option></select></label>
+    <label class="field"><span>Strength <output id="mStrengthV">100 %</output></span><input id="mStrength" type="range" min="0" max="100" step="5" value="100"></label>
+    <label class="field"><span>Sharpen <output id="mSharpenV">0 %</output></span><input id="mSharpen" type="range" min="0" max="100" step="5" value="0"></label>
+    <label class="inline"><input type="checkbox" id="mOverwrite"> replace images that are already there</label>
+  </div>
+  <table id="mPresets" class="ov"></table>
+  <p id="mSummary" class="summary"></p>
+  <div class="actions"><button id="mGo" class="primary">Upscale</button><button id="mDefaults">Default settings</button><button id="mClose">Close</button></div>
+  <div id="mResult" hidden></div>
+</dialog>
+
+<dialog id="modelsDlg">
+  <h2>Upscale models</h2>
+  <p class="muted">Models run offline in this browser; the studio never downloads anything. One general model comes with the studio; add your own <code>.onnx</code> files (<a href="#" id="mdGuide">where to get models</a>). A model is data, not a program: the studio checks every file before it uses it.</p>
+  <div id="mdList"></div>
+  <div class="grid2">
+    <label class="field"><span>Run models on</span><select id="mdBackend"><option value="auto">the graphics card when available (WebGPU), else the processor</option><option value="cpu">the processor only (slower)</option></select></label>
+    <span></span>
+  </div>
+  <p id="mdGpu" class="muted small"></p>
+  <div class="actions"><button id="mdAdd" class="primary">Add model file…</button><button id="mdClose">Close</button></div>
+  <input id="mdInput" type="file" accept=".onnx" hidden>
+</dialog>
+
+<dialog id="modelAddDlg">
+  <h2>Add upscale model</h2>
+  <p id="maInfo" class="summary"></p>
+  <div class="grid2">
+    <label class="field"><span>Name</span><input id="maName" maxlength="80" required></label>
+    <label class="field"><span>Good for (your note)</span><input id="maNote" maxlength="120" placeholder="for example ground, metal, painted"></label>
+    <label class="field"><span>Colour order</span><select id="maBgr"><option value="rgb">RGB (most models)</option><option value="bgr">BGR</option></select></label>
+    <label class="field"><span>Value range</span><select id="maRange"><option value="1">0 to 1 (most models)</option><option value="255">0 to 255</option></select></label>
+    <label class="field"><span>License (from the model page)</span><input id="maLicense" maxlength="80" placeholder="for example CC0-1.0, MIT, CC-BY-NC-4.0"></label>
+  </div>
+  <p class="muted small">Not sure? Keep RGB and 0 to 1 and look at a test result: swapped red and blue mean BGR, a black or white result means the other value range. You can change this later.</p>
+  <div class="actions"><button id="maSave" class="primary">Add</button><button id="maCancel">Cancel</button></div>
+</dialog>
+
+<dialog id="modelGuideDlg">
+  <h2>Where to get upscale models</h2>
+  <div class="helpbody">
+    <p>The studio runs upscale models in the open <b>ONNX</b> format (<code>.onnx</code>, one file). The links open in your normal browser; the studio itself never downloads anything. Download a model there and add it with <b>Models › Add model file…</b>.</p>
+    <ul>
+      <li><a id="lgOmdb" href="https://openmodeldb.info/" target="_blank" rel="noopener noreferrer">OpenModelDB</a> – a large community list of upscale models with license, scale and sample images. Some models offer an ONNX download.</li>
+      <li><a href="https://github.com/xinntao/Real-ESRGAN/releases" target="_blank" rel="noopener noreferrer">Real-ESRGAN releases</a> – the official models of the project the built-in model comes from (BSD-3-Clause).</li>
+      <li><a href="https://chainner.app/" target="_blank" rel="noopener noreferrer">chaiNNer</a> – a free desktop tool that can convert <code>.pth</code> / <code>.safetensors</code> models to ONNX (and upscale with many more model types).</li>
+    </ul>
+    <h3>What to look for</h3>
+    <ul>
+      <li><b>License:</b> read it. Some models allow only non-commercial use or forbid passing on the model. The license of your pack is your responsibility.</li>
+      <li><b>Format:</b> a single <code>.onnx</code> file (float32 or float16) with one image input. <code>.pth</code>, <code>.pt</code>, <code>.ckpt</code> and <code>.safetensors</code> are not read here: <code>.pth</code> files can contain program code, so convert them outside the studio (chaiNNer, or the export function of PyTorch) and add the ONNX file.</li>
+      <li><b>Scale:</b> 2× or 4×. A 4× model also makes the 2× image (reduced from 4×).</li>
+      <li><b>Kind of network:</b> convolutional upscalers work – ESRGAN / Real-ESRGAN (RRDB), Real-ESRGAN Compact (SRVGG) and similar networks made of convolutions. Transformer models (SwinIR, HAT, DAT, OmniSR) are refused; use them in an external tool and bring the results back with <b>Bulk › Import upscaled folder…</b>.</li>
+      <li><b>Speed:</b> compact models (a few MB) are fast; large ESRGAN models (60 MB and more) are about ten times slower, on the processor very slow.</li>
+      <li><b>Suited for textures:</b> models trained for game textures or drawn art keep flat areas and edges cleaner than photo models. Ground and walls repeat: tick <i>tiling texture</i>. Text and HUD usually look best with <i>Keep text crisp</i> instead of a model. Test a few textures before a big run.</li>
+    </ul>
+    <h3>Inside the studio or outside?</h3>
+    <p>Inside: offline, no extra tools, settings per category, results land directly in the 2× / 4× slots and are marked as AI made. Outside (<b>Bulk › Export originals…</b> → your tool → <b>Bulk › Import upscaled folder…</b>): for models the studio does not run, chains of several models, or a strong graphics card used by a desktop tool.</p>
+  </div>
+  <div class="actions"><button id="lgClose">Close</button></div>
+</dialog>
+
+<!-- guide, inspect (compare / tile / game view / quality), quality report -->
+<dialog id="guideDlg" class="wide">
+  <div class="guide"><nav id="gToc" aria-label="Chapters"></nav><article id="gBody"></article></div>
+  <div class="actions"><button id="gClose">Close</button></div>
+</dialog>
+
+<dialog id="inspectDlg" class="wide">
+  <div class="dhead">
+    <div class="dtitle"><b>Inspect</b> <code id="iqHash"></code> <span id="iqMeta" class="muted"></span></div>
+    <label class="inline">Image <select id="iqSlot"><option value="x4">4×</option><option value="x2">2×</option></select></label>
+    <button type="button" class="qhelp" data-guide="quality" title="Guide: quality tools">?</button>
+    <button id="iqClose" title="Close (Esc)">✕</button>
+  </div>
+  <nav class="tabs" id="iqTabs"><button data-tab="compare" class="active">Compare</button><button data-tab="tile">Tile</button><button data-tab="game">Game view</button><button data-tab="quality">Quality</button></nav>
+  <section class="pane" data-pane="compare">
+    <div class="row">
+      <label class="inline">Mode <select id="iqMode"><option value="split">split (slider)</option><option value="ab">A/B toggle</option></select></label>
+      <input id="iqSplit" type="range" min="0" max="100" value="50" aria-label="Split position">
+      <button id="iqAB" hidden>Showing: mine (B) – click for original (A)</button>
+      <label class="inline">Zoom <select id="iqZoom"><option value="fit">fit</option><option value="1">1:1</option><option value="2">2×</option><option value="4">4×</option></select></label>
+      <label class="inline">Original enlarged as <select id="iqUp"><option value="nearest">pixels (nearest)</option><option value="bicubic">smooth (bicubic)</option></select></label>
+      <label class="inline"><input type="checkbox" id="iqDark"> dark background</label>
+    </div>
+    <p id="iqHint" class="muted small"></p>
+    <div class="cmpview" id="iqView"><div class="cmpstack" id="iqStack"><canvas id="iqA"></canvas><canvas id="iqB"></canvas><div id="iqLine" class="cmpline"></div></div></div>
+  </section>
+  <section class="pane" data-pane="tile" hidden>
+    <div class="row">
+      <label class="inline">Show <select id="itSrc"><option value="slot">my image</option><option value="orig">original</option></select></label>
+      <label class="inline"><input type="checkbox" id="itLines" checked> mark tile edges</label>
+      <span id="itScore" class="muted"></span>
+      <span class="spacer"></span>
+      <select id="itMethod" title="Make the edges of a tiling texture fit together">
+        <option value="">Make seamless…</option>
+        <option value="wrap:bicubic">re-scale the original with wrap-around edges – Bicubic</option>
+        <option value="wrap:scale2x">re-scale the original with wrap-around edges – Scale2x</option>
+        <option value="wrap:nearest">re-scale the original with wrap-around edges – Nearest</option>
+        <option value="blend">blend the edges of my image</option>
+      </select>
+      <button type="button" class="qhelp" data-guide="mistakes" title="Guide: seams">?</button>
+    </div>
+    <div class="tileview"><canvas id="itCanvas"></canvas></div>
+  </section>
+  <section class="pane" data-pane="game" hidden>
+    <div class="row">
+      <label class="inline">Format <select id="igFmt"><option value="pack">as in the pack</option><option value="RGBA8">RGBA8 (lossless)</option><option value="BC1">BC1</option><option value="BC3">BC3</option></select></label>
+      <label class="inline"><input type="checkbox" id="igDark" checked> dark background</label>
+      <button type="button" class="qhelp" data-guide="mistakes#formats" title="Guide: BC1, BC3, RGBA8">?</button>
+    </div>
+    <p class="muted small">Mip levels are what the game shows from a distance or at a flat angle: fine patterns that flicker or turn into moiré show up here.</p>
+    <div id="igMips" class="mips"></div>
+  </section>
+  <section class="pane" data-pane="quality" hidden><div id="iqResult"></div></section>
+</dialog>
+
+<dialog id="qualityDlg" class="wide">
+  <h2>Quality report <button type="button" class="qhelp" data-guide="quality" title="Guide: quality tools">?</button></h2>
+  <p class="muted">Compares your 2× / 4× images with the originals: colour and brightness shift, transparency lost or changed, halos from too much sharpening, size not exactly 2× / 4×, BC1 with soft transparency. Click a row to open the texture.</p>
+  <div class="row">
+    <label class="inline">Textures <select id="qrScope"><option value="all">all with my images</option><option value="sel">selected</option><option value="shown">shown (current filter)</option></select></label>
+    <button id="qrGo" class="primary">Check</button>
+    <label class="inline">Show <select id="qrFilter"><option value="">all results</option><option value="bad">yellow and red only</option></select></label>
+  </div>
+  <p id="qrSummary" class="summary"></p>
+  <div id="qrList" class="qlist" role="list"></div>
+  <div class="actions"><button id="qrClose">Close</button></div>
 </dialog>
 
 <div id="busy" hidden><div class="busybox"><p id="busyText">Working…</p><progress id="busyBar" max="1" value="0"></progress><p class="actions"><button id="busyCancel" hidden>Cancel</button></p></div></div>
@@ -339,7 +525,21 @@ tex_dump_dir=D:/SteelboundTextures</pre>
 <script src="js/core/xdvdfs.js"></script>
 <script src="js/core/extract.js"></script>
 <script src="js/core/bulk.js"></script>
+<script src="js/core/upscale-onnx.js"></script>
+<script src="js/core/upscale-net.js"></script>
+<script src="js/core/upscale-gpu.js"></script>
+<script src="js/core/upscale-tile.js"></script>
+<script src="js/core/upscale-run.js"></script>
 <script src="js/app/store.js"></script>
 <script src="js/app/app.js"></script>
+<script src="js/app/upscale-store.js"></script>
+<script src="js/app/upscale-ui.js"></script>
+<script src="js/core/parts.js"></script>
+<script src="js/core/quality.js"></script>
+<script src="js/core/enhance.js"></script>
+<script src="js/app/guide-content.js"></script>
+<script src="js/app/guide.js"></script>
+<script src="js/app/parts-ui.js"></script>
+<script src="js/app/quality-ui.js"></script>
 </body>
 </html>

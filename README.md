@@ -9,7 +9,7 @@ map layouts.
 
 | Tool | What it does |
 |---|---|
-| [Texture Studio](tools/texture-studio/) | Reads the textures straight from your own game image, lets you add your own 2× / 4× versions, builds a `.sbpack` texture pack and checks it with the launcher's rules. Works for the whole game or just a part, for example only the cockpit. Exports and imports whole sets of textures for an external upscaler of your choice (also on the command line). Runs on its own, without Steelbound. |
+| [Texture Studio](tools/texture-studio/) | Reads the textures straight from your own game image, lets you add your own 2× / 4× versions, builds a `.sbpack` texture pack and checks it with the launcher's rules. Works for the whole game or just a part, for example only the cockpit. Upscales with its own offline AI upscaler (built-in model or your own `.onnx` models, one texture or many with settings per category), or exports and imports whole sets for an external upscaler of your choice (also on the command line). Runs on its own, without Steelbound. |
 | [Map Editor](tools/map-editor/) | Reads the maps of Line of Contact from your own game image and lets you move and turn the bases and single buildings, change sides and strength, place the Battle Royal start points, pick the Capture the Container home bases and set the time limit – in a top view and a simplified 3D view. Saves a small map variant file that Steelbound applies at mission start. Runs on its own, without Steelbound. |
 
 More tools may follow in `tools/<name>/`.
@@ -77,6 +77,10 @@ of the Steelbound project and makes the same decisions as the game.
 
 The Map Editor's 3D preview uses [three.js](https://threejs.org/) (MIT license),
 kept in `tools/map-editor/vendor/three/` with its license and checksums.
+The Texture Studio's built-in upscale model is Real-ESRGAN General x4v3
+(BSD-3-Clause, Copyright (c) 2021 Xintao Wang), converted from the official
+weights and kept in `tools/texture-studio/vendor/realesrgan/` with its license
+and checksums (origin and conversion: `tools/texture-studio/MODELS.md`).
 
 Steel Battalion and Line of Contact are trademarks of their respective owners.
 This project is not affiliated with or endorsed by them.

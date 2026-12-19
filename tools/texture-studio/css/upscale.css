@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* AI upscaler dialogs (upscale-ui.js) */
+#aiDlg, #aiManyDlg, #modelsDlg, #modelAddDlg { width: min(900px, 96vw); }
+#modelGuideDlg { width: min(820px, 96vw); }
+.aiprev { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0; }
+.aiprev figure { margin: 0; }
+.aiprev figcaption { color: var(--muted); font-size: 0.9em; margin-bottom: 4px; }
+.aview { height: 340px; display: flex; align-items: center; justify-content: center; overflow: auto; background: #0e1012; border: 1px solid var(--line); border-radius: var(--radius); }
+.aview canvas { image-rendering: pixelated; }
+.aprog { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.aprog[hidden] { display: none; }
+.aprog progress { flex: 0 0 240px; }
+input[type=range] { padding: 0; accent-color: var(--accent); }
+#mPresets select { padding: 2px 6px; }
+#mPresets td.num { text-align: right; color: var(--muted); }
+#mdList { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; max-height: 50vh; overflow: auto; }
+.mdrow { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; background: var(--panel2); padding: 8px 10px; border-radius: var(--radius); }
+.mdrow .mdtest:empty { display: none; }
+.mdrow .mdtest { color: var(--ok); margin-top: 3px; }
+.badge.ai { color: #9fd3ff; border-color: #3b6a8f; }
