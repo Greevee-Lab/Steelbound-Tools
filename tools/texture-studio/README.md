@@ -285,7 +285,10 @@ command line – any program that writes PNG files works.
    visible) for each texture with transparency, because many upscalers drop
    the alpha channel.
 
-Browsers without folder access download the same folder as one zip.
+Browsers without folder access download the same folder as one zip. If the
+chosen folder already holds an earlier export, the studio asks before it
+overwrites any of its files (a smaller export would also replace the
+earlier `manifest.json`).
 
 ### 2. Upscale them
 
@@ -296,9 +299,10 @@ Browsers without folder access download the same folder as one zip.
   Sub folders and upper/lower case do not matter.
 - **2× or 4×:** 4× gives the best result; the studio can make the 2× image
   from it. Packs can carry both; the launcher's texture detail picks one.
-  Other factors with the same shape (3×, 8×, 2.5×) are resized to the nearest
-  slot – shrinking averages pixels, growing uses bicubic – and the report
-  lists them.
+  **Factor rule:** under 1.5× is refused as no upscale, 1.5× to under 3×
+  fills the 2× slot and 3× or more the 4× slot; sizes that are not exactly
+  2× or 4× are resized to the slot (shrinking averages pixels, growing uses
+  bicubic) and the report lists them.
 - **Transparency:** if your upscaler drops it, the studio puts the original
   transparency back (default). For smoother edges also upscale the
   `<hash>.alpha.png` masks with the same factor; the studio uses them instead.
@@ -330,7 +334,7 @@ Browsers without folder access download the same folder as one zip.
 3. The studio reads the files one by one (progress, **Cancel**) and ticks
    every imported texture **in pack**. The report shows what was imported,
    made from 4×, resized, skipped (already there, several files for one
-   slot), refused (other shape, not larger than the original, too large, not
+   slot), refused (other shape, too small to be an upscale, too large, not
    a readable PNG) and which files it did not know. **Save report…** keeps it
    as a text file.
 
@@ -359,12 +363,17 @@ The same rules without a browser, for scripts and command-line upscalers
    ```
 
 `bulk-export.js` also takes `--game sb|loc`, `--only-category
-font_hud,cockpit,…`, `--min-size N` and `--flat`. `build-pack.js` takes
-`--id`, `--description`, `--format compressed|lossless`, `--alpha
-auto|orig|image`, `--no-from4`, `--priority normal|fallback` and `--report
-<file>`; it prints the import report and the pack check and exits with 0
-(green), 1 (yellow) or 2 (red or nothing built). Both write only into the
-output you name and never use the network.
+font_hud,cockpit,…`, `--min-size N` and `--flat`; it stops without writing
+when the output folder already holds files of an earlier export (replace
+them with `--overwrite`) or when no texture is left to export (exit 1).
+`build-pack.js` takes `--id`, `--description`, `--format
+compressed|lossless`, `--alpha auto|orig|image`, `--no-from4`, `--priority
+normal|fallback`, `--report <file>` and `--overwrite` (replace an existing
+`--out` / `--report` file); it prints the import report and the pack check
+and exits with 0 (green, every matched file used), 1 (yellow, or files were
+refused or failed – see the report) or 2 (red or nothing built; no pack is
+written). Both write only into the output you name, never through links
+(symlinks or junctions), and never use the network.
 
 ### Limits and memory
 
@@ -440,8 +449,9 @@ The pack format follows Steelbound's open `PACK_FORMAT.md` (CC BY 4.0).
   size. Into a folder, or a zip without folder access.
 - **Bulk › Import upscaled folder…**: a folder, files or a zip from any
   upscaler. Matching by the hash in the file name (upscaler additions, sub
-  folders and case do not matter), the slot from the size (other factors
-  with the same shape are resized, other shapes refused), the original
+  folders and case do not matter), the slot from the size (1.5× to under
+  3× → 2×, 3× and more → 4×, resized when not exact; under 1.5× and other
+  shapes refused), the original
   transparency back when the upscaler dropped it, upscaled alpha masks,
   2× made from 4×, existing images kept unless you choose to replace them.
   Progress with Cancel and a report you can save.
@@ -449,7 +459,8 @@ The pack format follows Steelbound's open `PACK_FORMAT.md` (CC BY 4.0).
   *Keep text crisp* for HUD & fonts.
 - **Command line:** `cli/bulk-export.js` and `cli/build-pack.js` – the whole
   route from your game image to a checked pack with any command-line
-  upscaler, no browser needed.
+  upscaler, no browser needed. An earlier export or pack is only replaced
+  with `--overwrite`; links in the output are refused.
 - **Safer with files from elsewhere:** PNG sizes are checked before
   unpacking, unpacking is limited to what an image can hold
   (decompression bombs), zip entries are size-limited.

@@ -63,26 +63,79 @@ function bulkFiles(dir, max) {
   }));
 }
 
+// A refused path (code EREFUSED): the tools stop instead of going on.
+function refused(msg) { const e = new Error(msg); e.code = 'EREFUSED'; return e; }
+
+// lstat that refuses links: symlinks and junctions (Windows) are never
+// written or read through. -> fs.Stats, or null when p does not exist.
+function noLink(p, what) {
+  let st;
+  try { st = fs.lstatSync(p); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  if (st.isSymbolicLink()) throw refused('refused: ' + what + ' is a link (symlink or junction): ' + p);
+  return st;
+}
+
 // Writes only below root: rel must be a plain relative path, and the final
-// path must stay inside root (no "..", no drive, no absolute path).
+// path must stay inside root (no "..", no drive, no absolute path). The root,
+// every folder below it on the way and the file itself must not be links.
 function outWriter(root) {
   const base = path.resolve(root);
+  const checkDir = (p, what, create) => {
+    let st = noLink(p, what);
+    if (!st && create) { fs.mkdirSync(p, { recursive: p === base }); st = noLink(p, what); }
+    if (st && !st.isDirectory()) throw refused('refused: ' + what + ' is not a folder: ' + p);
+    return st;
+  };
   return {
     root: base,
     pathOf(rel) {
       if (typeof rel !== 'string' || !rel || rel.indexOf('\0') >= 0 || path.isAbsolute(rel) || /^[a-zA-Z]:/.test(rel) ||
-          rel.split(/[\\/]/).some((s) => s === '..' || s === '.' || s === '')) throw new Error('refused to write outside the output folder: ' + rel);
+          rel.split(/[\\/]/).some((s) => s === '..' || s === '.' || s === '')) throw refused('refused to write outside the output folder: ' + rel);
       const p = path.resolve(base, ...rel.split('/'));
-      if (p !== base && !p.startsWith(base + path.sep)) throw new Error('refused to write outside the output folder: ' + rel);
+      if (p !== base && !p.startsWith(base + path.sep)) throw refused('refused to write outside the output folder: ' + rel);
       return p;
     },
-    write(rel, data) {
+    // Checks root and the folders on the way to rel (creates them if asked);
+    // -> {p, st (of the file or null)}
+    walkTo(rel, create) {
       const p = this.pathOf(rel);
-      fs.mkdirSync(path.dirname(p), { recursive: true });
+      if (!checkDir(base, 'the output folder', create)) return { p, st: null };
+      const parts = rel.split('/');
+      let cur = base;
+      for (const part of parts.slice(0, -1)) {
+        cur = path.join(cur, part);
+        if (!checkDir(cur, 'folder ' + part, create)) return { p, st: null };
+      }
+      const st = noLink(p, rel);
+      if (st && !st.isFile()) throw refused('refused: ' + rel + ' is not a file');
+      return { p, st };
+    },
+    write(rel, data) {
+      const { p } = this.walkTo(rel, true);
       fs.writeFileSync(p, data);
       return p;
     },
+    read(rel) {
+      const { p, st } = this.walkTo(rel, false);
+      if (!st) throw new Error('missing file ' + rel);
+      return fs.readFileSync(p);
+    },
   };
+}
+
+// One output file given on the command line (--out, --report): its folder
+// and the file must not be links; an existing file is replaced only with
+// overwrite. Creates the folder. -> absolute path
+function outFile(file, overwrite, what) {
+  const p = path.resolve(file);
+  const dir = path.dirname(p);
+  if (!noLink(dir, 'the folder of ' + what)) fs.mkdirSync(dir, { recursive: true });
+  const ds = noLink(dir, 'the folder of ' + what);
+  if (!ds || !ds.isDirectory()) throw refused('refused: the folder of ' + what + ' is not a folder: ' + dir);
+  const st = noLink(p, what);
+  if (st && !st.isFile()) throw refused('refused: ' + what + ' is not a file: ' + p);
+  if (st && !overwrite) throw new Error(what + ' ' + p + ' already exists; use --overwrite to replace it');
+  return p;
 }
 
 // Small argument parser: --name value, --flag, positionals.
@@ -100,4 +153,4 @@ function parseArgs(argv, valued, flags) {
   return o;
 }
 
-module.exports = { fileReader, walk, openGame, bulkFiles, outWriter, parseArgs };
+module.exports = { fileReader, walk, openGame, bulkFiles, noLink, outWriter, outFile, parseArgs };

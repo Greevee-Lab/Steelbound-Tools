@@ -7,7 +7,7 @@
 //
 //   node cli/bulk-export.js <image.iso | game folder> <out-folder>
 //        [--game sb|loc] [--only-category font_hud,cockpit,...] [--min-size N]
-//        [--alpha-separate] [--flat]
+//        [--alpha-separate] [--flat] [--overwrite]
 //
 //   --only-category  only these categories (font_hud, cockpit, ground,
 //                    buildings, vehicles, effects, menu, world, unknown)
@@ -15,9 +15,12 @@
 //   --alpha-separate also write <hash>.alpha.png (grey mask) for textures
 //                    with transparency - many upscalers drop alpha
 //   --flat           no sub folders by category
+//   --overwrite      replace the files of an earlier export in <out-folder>
+//                    (without it the tool stops when it would overwrite one)
 //
-// Writes only inside <out-folder>, no network. The files come from your own
-// game: keep them to yourself. Exit 0 = written, 1 = error, 64 = usage.
+// Writes only inside <out-folder> and never through links (symlinks or
+// junctions), no network. The files come from your own game: keep them to
+// yourself. Exit 0 = written, 1 = error or nothing to export, 64 = usage.
 'use strict';
 const fs = require('fs');
 const X = require('../js/core/extract.js');
@@ -26,11 +29,11 @@ const BU = require('../js/core/bulk.js');
 const DU = require('../js/core/dump.js');
 const C = require('./common.js');
 
-const USAGE = 'usage: node cli/bulk-export.js <image.iso | game folder> <out-folder> [--game sb|loc] [--only-category a,b] [--min-size N] [--alpha-separate] [--flat]';
+const USAGE = 'usage: node cli/bulk-export.js <image.iso | game folder> <out-folder> [--game sb|loc] [--only-category a,b] [--min-size N] [--alpha-separate] [--flat] [--overwrite]';
 
 async function main(argv) {
   let a;
-  try { a = C.parseArgs(argv, ['--game', '--only-category', '--min-size'], ['--alpha-separate', '--flat']); } catch (e) { console.error(e.message + '\n' + USAGE); return 64; }
+  try { a = C.parseArgs(argv, ['--game', '--only-category', '--min-size'], ['--alpha-separate', '--flat', '--overwrite']); } catch (e) { console.error(e.message + '\n' + USAGE); return 64; }
   if (a.pos.length !== 2) { console.error(USAGE); return 64; }
   if (a.game && a.game !== 'sb' && a.game !== 'loc') { console.error('--game must be sb or loc'); return 64; }
   const cats = a['only-category'] ? a['only-category'].split(',').map((s) => s.trim()).filter(Boolean) : null;
@@ -40,6 +43,7 @@ async function main(argv) {
   const [input, outDir] = a.pos;
   if (fs.existsSync(outDir) && !fs.statSync(outDir).isDirectory()) { console.error(outDir + ' is a file, not a folder'); return 64; }
   const out = C.outWriter(outDir);
+  try { C.noLink(out.root, 'the output folder'); } catch (e) { console.error(e.message); return 1; }
   const g = await C.openGame(input);
   try {
     const lay = X.layout(g.source);
@@ -51,7 +55,26 @@ async function main(argv) {
     let entries = X.toEntries(res.records, game);
     if (cats) entries = entries.filter((e) => cats.indexOf(e.category) >= 0);
     const plan = BU.exportPlan(entries, { byCategory: !a.flat, minSize, alphaSeparate: !!a['alpha-separate'] });
-    fs.mkdirSync(out.root, { recursive: true });
+    if (!plan.items.length) {
+      console.error('nothing to export: no texture left after the filters' + (plan.skipped.small ? ' (' + plan.skipped.small + ' smaller than ' + minSize + ' px)' : '') + '; nothing written');
+      return 1;
+    }
+    // an earlier export is never overwritten silently
+    if (C.noLink(out.root, 'the output folder')) {
+      out.walkTo(BU.MANIFEST, false);
+      const clashes = BU.exportClashes(plan, C.walk(out.root, '', [], BU.LIMITS.maxZipEntries).map((f) => f.path));
+      if (clashes.length) {
+        const old = clashes.indexOf(BU.MANIFEST) >= 0 ? BU.manifestCount(out.read(BU.MANIFEST).toString('utf8')) : null;
+        const text = BU.clashText(clashes, plan, old);
+        if (!a.overwrite) { console.error(text + ' Nothing written. Use --overwrite to replace them, or pick an empty folder.'); return 1; }
+        console.error('note: ' + text + ' (--overwrite)');
+      }
+    }
+    // every target first: a link or a non-file on the way stops before anything is written
+    try {
+      for (const it of plan.items) for (const rel of it.alphaFile ? [it.file, it.alphaFile] : [it.file]) out.walkTo(rel, false);
+      for (const rel of [BU.MANIFEST, BU.HOWTO]) out.walkTo(rel, false);
+    } catch (e) { console.error(e.message + '; nothing written'); return 1; }
     const done = [];
     let failed = 0;
     for (const it of plan.items) {
@@ -60,8 +83,12 @@ async function main(argv) {
         out.write(it.file, await PNG.encodePNG(img.data, img.w, img.h));
         if (it.alphaFile) out.write(it.alphaFile, await PNG.encodePNG(BU.alphaMask(img.data), img.w, img.h));
         done.push(it);
-      } catch (e) { failed++; console.error('not exported ' + it.hash + ': ' + (e.message || e)); }
+      } catch (e) {
+        if (e && e.code === 'EREFUSED') throw e; // a link appeared while writing: stop
+        failed++; console.error('not exported ' + it.hash + ': ' + (e.message || e));
+      }
     }
+    if (!done.length) { console.error('nothing exported: every texture failed; ' + BU.MANIFEST + ' not written'); return 1; }
     const kept = Object.assign({}, plan, { items: done });
     out.write(BU.MANIFEST, JSON.stringify(BU.manifestFor(game, kept), null, 1) + '\n');
     out.write(BU.HOWTO, BU.howToText(game, kept));

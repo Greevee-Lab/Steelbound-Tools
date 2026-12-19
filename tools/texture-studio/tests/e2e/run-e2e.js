@@ -432,6 +432,67 @@ async function main() {
         man.game === 'sb' && man.textures.length === entriesSb.length && sizesOk && unsafe === 0 &&
         man.textures.filter((t) => t.alphaFile).length === withAlpha.length && /16-digit hash/.test(how) && /Exported \d+ textures/.test(xres),
         { summary: xs, textures: man.textures.length, masks: withAlpha.length, files: zr.entries.length });
+      // with folder access (an in-memory stand-in for the picked folder): an
+      // earlier export is only overwritten after asking; nothing to export is said
+      await ev(`(() => {
+        const fs = window.__fs = { files: {}, dirs: new Set(), writes: 0, asked: [] };
+        const nf = () => new DOMException('not found', 'NotFoundError');
+        const dirH = (prefix, name) => ({
+          kind: 'directory', name,
+          async getDirectoryHandle(n, o) {
+            const p = prefix + n + '/';
+            if (!fs.dirs.has(p)) { if (!(o && o.create)) throw nf(); fs.dirs.add(p); }
+            return dirH(p, n);
+          },
+          async getFileHandle(n, o) {
+            const p = prefix + n;
+            if (!(p in fs.files)) { if (!(o && o.create)) throw nf(); fs.files[p] = new Uint8Array(0); }
+            return { kind: 'file', name: n, async getFile() { return new File([fs.files[p]], n); },
+              async createWritable() { const parts = []; return { async write(d) { parts.push(d); }, async close() { fs.files[p] = new Uint8Array(await new Blob(parts).arrayBuffer()); fs.writes++; } }; } };
+          },
+          async *entries() {
+            const seen = new Set();
+            for (const k of Object.keys(fs.files).concat(Array.from(fs.dirs))) {
+              if (!k.startsWith(prefix) || k === prefix) continue;
+              const rest = k.slice(prefix.length), i = rest.indexOf('/'), n = i < 0 ? rest : rest.slice(0, i);
+              if (seen.has(n)) continue;
+              seen.add(n);
+              yield [n, i < 0 ? await this.getFileHandle(n) : await this.getDirectoryHandle(n)];
+            }
+          },
+        });
+        window.__confirm = window.confirm;
+        window.__answer = false;
+        window.confirm = (m) => { fs.asked.push(String(m)); return window.__answer; };
+        window.showDirectoryPicker = async () => dirH('', 'picked');
+      })()`);
+      const exportOnce = async (tag) => {
+        await ev('document.getElementById("xClose").click(); document.getElementById("btnBulkExport").click()');
+        await until('document.getElementById("exportDlg").open', 'export dialog ' + tag);
+        await ev('document.getElementById("xGo").click()');
+      };
+      await exportOnce('folder 1');
+      await until('!document.getElementById("xResult").hidden', 'folder export result');
+      const fs1 = JSON.parse(await ev('JSON.stringify({ writes: __fs.writes, n: Object.keys(__fs.files).filter((k) => /^sb-originals[/].*[.]png$/.test(k) && !/[.]alpha[.]png$/.test(k)).length, man: Object.keys(__fs.files).indexOf("sb-originals/manifest.json") >= 0 })'));
+      // "my upscaled work" written into the export folder by mistake
+      const victim = 'sb-originals/' + man.textures[0].file;
+      await ev('__fs.files[' + JSON.stringify(victim) + '] = new TextEncoder().encode("my upscaled work")');
+      await exportOnce('folder 2 (cancel)');
+      await until('__fs.asked.length === 1', 'overwrite question');
+      await sleep(300);
+      const fs2 = JSON.parse(await ev('JSON.stringify({ writes: __fs.writes, asked: __fs.asked[0], kept: new TextDecoder().decode(__fs.files[' + JSON.stringify(victim) + ']), result: !document.getElementById("xResult").hidden })'));
+      await ev('window.__answer = true');
+      await exportOnce('folder 3 (overwrite)');
+      await until('!document.getElementById("xResult").hidden', 'overwrite export result');
+      const fs3 = JSON.parse(await ev('JSON.stringify({ writes: __fs.writes, asked: __fs.asked.length, kept: new TextDecoder().decode(__fs.files[' + JSON.stringify(victim) + '].subarray(0, 16)) })'));
+      await ev('(() => { const m = document.getElementById("xMin"); m.value = "4096"; m.dispatchEvent(new Event("input")); })()');
+      const none = JSON.parse(await ev('JSON.stringify({ s: document.getElementById("xSummary").textContent, off: document.getElementById("xGo").disabled })'));
+      await ev('(() => { const m = document.getElementById("xMin"); m.value = "0"; m.dispatchEvent(new Event("input")); document.getElementById("xClose").click(); window.confirm = window.__confirm; window.showDirectoryPicker = undefined; })()');
+      step('bulk export into a folder: an earlier export is overwritten only after asking (Cancel keeps it), nothing to export is said',
+        fs1.man && fs1.n === man.textures.length && fs2.writes === fs1.writes && fs2.kept === 'my upscaled work' && !fs2.result &&
+        /already has \d+ PNG files and manifest\.json of an earlier export \(\d+ textures\)/.test(fs2.asked) &&
+        fs3.asked === 2 && fs3.writes === 2 * fs1.writes && fs3.kept !== 'my upscaled work' && /Nothing to export/.test(none.s) && none.off,
+        { first: fs1, cancel: Object.assign({}, fs2, { asked: fs2.asked.slice(0, 120) }), overwrite: fs3, none });
       // the external upscaler: nearest x4, suffix "_x4_out", alpha dropped, one 3x, one other shape, one unknown file
       const up = path.join(bulkDir, 'upscaled');
       const wrote = await upscaleFolder(orig, up, { factor: 4, extras: true });

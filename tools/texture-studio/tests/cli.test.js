@@ -42,7 +42,9 @@ test('CLI chain: image -> bulk-export -> upscaler -> build-pack (green)', async 
     await upscaleFolder(exp, up, { factor: 4, extras: true });
     r = run('build-pack.js', [exp, up, '--out', pack, '--name', 'CLI Pack', '--author', 'Tester', '--version', '1.0.0', '--license', 'CC0-1.0',
       '--report', path.join(dir, 'out', 'report.txt')]);
-    assert.equal(r.status, 0, r.stderr + r.stdout);
+    // green pack, but one file was refused (other shape): exit 1
+    assert.equal(r.status, 1, r.stderr + r.stdout);
+    assert.match(r.stderr, /1 file was refused or failed/);
     assert.match(r.stdout, /check: GREEN/);
     assert.match(r.stdout, /Refused: other shape than the original \(1\)/);
     assert.match(r.stdout, /Unknown files \(no hash of this game\) \(1\)/);
@@ -59,11 +61,23 @@ test('CLI chain: image -> bulk-export -> upscaler -> build-pack (green)', async 
       assert.equal(e.variants.x4.fmt, t.alphaKind === 'none' ? 'BC1' : 'BC3', e.hash);
     }
     assert.deepEqual(listAll(path.join(dir, 'out')), ['bulk.sbpack', 'report.txt']);
-    // same files, lossless and without 2x from 4x
-    r = run('build-pack.js', [exp, up, '--out', pack, '--name', 'CLI Pack', '--author', 'Tester', '--version', '1.0.1', '--license', 'CC0-1.0', '--format', 'lossless', '--no-from4']);
-    assert.equal(r.status, 0, r.stderr + r.stdout);
+    // same files, lossless and without 2x from 4x: the existing pack only with --overwrite
+    const before = fs.readFileSync(pack);
+    const args2 = [exp, up, '--out', pack, '--name', 'CLI Pack', '--author', 'Tester', '--version', '1.0.1', '--license', 'CC0-1.0', '--format', 'lossless', '--no-from4'];
+    r = run('build-pack.js', args2);
+    assert.equal(r.status, 2, r.stderr + r.stdout);
+    assert.match(r.stderr, /already exists; use --overwrite/);
+    assert.ok(fs.readFileSync(pack).equals(before));
+    r = run('build-pack.js', args2.concat(['--overwrite']));
+    assert.equal(r.status, 1, r.stderr + r.stdout);
     const res2 = await P.validatePack(new Blob([fs.readFileSync(pack)]), { game: 'sb' });
     assert.ok(res2.manifest.entries.every((e) => e.variants.x4.fmt === 'RGBA8' && !e.variants.x2));
+    // a clean upscale (every file used): exit 0
+    const up2 = path.join(dir, 'upscaled2');
+    await upscaleFolder(exp, up2, { factor: 2 });
+    r = run('build-pack.js', [exp, up2, '--out', path.join(dir, 'out', 'clean.sbpack'), '--name', 'CLI Pack', '--author', 'Tester', '--version', '1.0.0', '--license', 'CC0-1.0']);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /check: GREEN/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -117,6 +131,141 @@ test('CLI: no path from a manifest or file name leads out of the folders', async
     // the tools contain no network code
     for (const f of ['bulk-export.js', 'build-pack.js', 'common.js']) {
       assert.doesNotMatch(fs.readFileSync(path.join(CLI, f), 'utf8'), /require\(['"](https?|net|dgram|tls|dns)['"]\)|fetch\(/, f);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// fake game image of Steel Battalion and its export folder
+async function sbExport(dir) {
+  const gsb = SI.syntheticGame('sb');
+  const iso = path.join(dir, 'game.iso');
+  fs.writeFileSync(iso, gsb.image);
+  return iso;
+}
+const snapshot = (d) => Object.fromEntries(listAll(d).map((f) => [f, fs.readFileSync(path.join(d, ...f.split('/'))).toString('base64')]));
+
+test('CLI: an earlier export is not overwritten without --overwrite; empty exports fail', async () => {
+  const dir = tmp();
+  try {
+    const iso = await sbExport(dir);
+    const exp = path.join(dir, 'exp');
+    let r = run('bulk-export.js', [iso, exp]);
+    assert.equal(r.status, 0, r.stderr);
+    const full = BU.parseManifest(fs.readFileSync(path.join(exp, 'manifest.json'), 'utf8'));
+    // an upscaled file was written into the export folder by mistake
+    const t0 = full.textures[0];
+    fs.writeFileSync(path.join(exp, ...t0.file.split('/')), 'my upscaled work');
+    const before = snapshot(exp);
+    // same export again: stops, nothing changed
+    r = run('bulk-export.js', [iso, exp]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /already has \d+ PNG files and manifest\.json of an earlier export \(\d+ textures\).*--overwrite/);
+    assert.deepEqual(snapshot(exp), before);
+    // a smaller export into the same folder: stops and says the manifest would shrink
+    const cat = full.textures[0].category;
+    r = run('bulk-export.js', [iso, exp, '--only-category', cat]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /manifest\.json would then list only these/);
+    assert.deepEqual(snapshot(exp), before);
+    // nothing left after the filters: exit 1, nothing written
+    const none = path.join(dir, 'none');
+    r = run('bulk-export.js', [iso, none, '--min-size', '4096']);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /nothing to export/);
+    assert.equal(fs.existsSync(none), false);
+    // other files in the folder are no clash
+    const other = path.join(dir, 'other');
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, 'notes.txt'), 'x');
+    assert.equal(run('bulk-export.js', [iso, other]).status, 0);
+    // --overwrite replaces the earlier export (a smaller one says so)
+    r = run('bulk-export.js', [iso, exp, '--only-category', cat, '--overwrite']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /note: .*would then list only these/);
+    const part = BU.parseManifest(fs.readFileSync(path.join(exp, 'manifest.json'), 'utf8'));
+    assert.ok(part.textures.length < full.textures.length && part.textures.every((t) => t.category === cat));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CLI: never writes or reads through links (junctions / symlinks) in the output', async () => {
+  const dir = tmp();
+  try {
+    const iso = await sbExport(dir);
+    const outside = path.join(dir, 'OUTSIDE');
+    fs.mkdirSync(outside);
+    const link = (target, p) => fs.symlinkSync(target, p, 'junction');
+    // every category folder of the output is a junction to OUTSIDE
+    const exp = path.join(dir, 'exp');
+    fs.mkdirSync(exp);
+    for (const c of require('../js/core/dump.js').DUMP_CATEGORIES) link(outside, path.join(exp, c));
+    let r = run('bulk-export.js', [iso, exp]);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /is a link \(symlink or junction\).*; nothing written/);
+    assert.deepEqual(listAll(outside), []);
+    assert.deepEqual(listAll(exp), []); // stopped before writing anything (no manifest either)
+    // the output folder itself is a junction
+    const expLink = path.join(dir, 'exp-link');
+    link(outside, expLink);
+    r = run('bulk-export.js', [iso, expLink, '--flat']);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /the output folder is a link/);
+    assert.deepEqual(listAll(outside), []);
+    // the writer itself: links on the way are refused, also for reading
+    const w = C.outWriter(path.join(dir, 'w'));
+    w.write('a/ok.png', 'x');
+    link(outside, path.join(dir, 'w', 'b'));
+    assert.throws(() => w.write('b/x.png', 'x'), /folder b is a link/);
+    fs.writeFileSync(path.join(outside, 'secret.png'), 'x');
+    assert.throws(() => w.read('b/secret.png'), /folder b is a link/);
+    assert.deepEqual(listAll(outside), ['secret.png']);
+    // build-pack: --out and --report in a linked folder are refused, nothing built there
+    const good = path.join(dir, 'good');
+    assert.equal(run('bulk-export.js', [iso, good]).status, 0);
+    const up = path.join(dir, 'up');
+    await upscaleFolder(good, up, { factor: 4 });
+    const args = [good, up, '--name', 'a', '--author', 'b', '--version', '1.0.0', '--license', 'CC0-1.0'];
+    r = run('build-pack.js', args.concat(['--out', path.join(expLink, 'p.sbpack')]));
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /the folder of --out is a link/);
+    r = run('build-pack.js', args.concat(['--out', path.join(dir, 'p.sbpack'), '--report', path.join(expLink, 'r.txt')]));
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /the folder of --report is a link/);
+    assert.deepEqual(listAll(outside), ['secret.png']);
+    assert.equal(fs.existsSync(path.join(dir, 'p.sbpack')), false);
+    // a symlinked output file (needs the right to make symlinks on Windows)
+    let fileLink = path.join(dir, 'p2.sbpack');
+    try { fs.symlinkSync(path.join(outside, 'secret.png'), fileLink, 'file'); } catch (e) { fileLink = null; }
+    if (fileLink) {
+      r = run('build-pack.js', args.concat(['--out', fileLink, '--overwrite']));
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /--out is a link/);
+      assert.equal(fs.readFileSync(path.join(outside, 'secret.png'), 'utf8'), 'x');
+    }
+    // --report: an existing file only with --overwrite, never the same file as --out
+    const rep = path.join(dir, 'report.txt');
+    fs.writeFileSync(rep, 'keep');
+    r = run('build-pack.js', args.concat(['--out', path.join(dir, 'p.sbpack'), '--report', rep]));
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /--report .* already exists; use --overwrite/);
+    assert.equal(fs.readFileSync(rep, 'utf8'), 'keep');
+    assert.equal(run('build-pack.js', args.concat(['--out', path.join(dir, 'p.sbpack'), '--report', path.join(dir, 'P.sbpack')])).status, 64);
+    r = run('build-pack.js', args.concat(['--out', path.join(dir, 'p.sbpack'), '--report', rep, '--overwrite']));
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.match(fs.readFileSync(rep, 'utf8'), /Imported \(\d+\)/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CLI: a manifest with another game name is refused before anything is built', async () => {
+  const dir = tmp();
+  try {
+    const exp = path.join(dir, 'exp'), up = path.join(dir, 'up');
+    fs.mkdirSync(exp); fs.mkdirSync(up);
+    for (const g of ['constructor', '__proto__', 'xbox']) {
+      fs.writeFileSync(path.join(exp, 'manifest.json'), '{"format":"steelbound-texture-export","version":1,"game":' + JSON.stringify(g) + ',"textures":[]}');
+      const r = run('build-pack.js', [exp, up, '--out', path.join(dir, 'p.sbpack'), '--name', 'a', '--author', 'b', '--version', '1.0.0', '--license', 'CC0-1.0']);
+      assert.equal(r.status, 2, g);
+      assert.match(r.stderr, /game must be "sb" or "loc"/, g);
+      assert.equal(fs.existsSync(path.join(dir, 'p.sbpack')), false);
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

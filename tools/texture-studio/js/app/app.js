@@ -640,7 +640,8 @@
   async function importSlot(slot, bytes) {
     const e = curEntry(), g = S.game;
     let img;
-    try { img = await PNG.decodePNG(bytes); } catch (er) { toast('Not a usable PNG: ' + errText(er), true); return; }
+    // same hard limits as the bulk import (a slot is at most 4x of 2048 px)
+    try { img = await PNG.decodePNG(bytes, { maxSide: BU.LIMITS.maxSide, maxPixels: BU.LIMITS.maxPixels }); } catch (er) { toast('Not a usable PNG: ' + errText(er), true); return; }
     const f = FACTOR[slot], tw = e.w * f, th = e.h * f;
     if (img.w * e.h !== img.h * e.w) {
       toast('Image is ' + img.w + ' × ' + img.h + ' but must have the shape of the original ' + e.w + ' × ' + e.h + ' (' + slot + ': ' + tw + ' × ' + th + ').', true);
@@ -1018,7 +1019,7 @@
     if (!G()) return;
     const plan = BU.exportPlan(scopeEntries($('xScope').value), exportOpts());
     const na = plan.items.filter((x) => x.alphaFile).length;
-    $('xSummary').textContent = plan.items.length + ' textures' + (na ? ' (+ ' + na + ' alpha masks)' : '') +
+    $('xSummary').textContent = (plan.items.length ? plan.items.length + ' textures' : 'Nothing to export with these settings') + (na ? ' (+ ' + na + ' alpha masks)' : '') +
       (plan.skipped.small ? ' · ' + plan.skipped.small + ' smaller ones left out' : '') + (plan.skipped.locked ? ' · ' + plan.skipped.locked + ' not replaceable left out' : '');
     $('xGo').disabled = !plan.items.length;
   }
@@ -1049,15 +1050,31 @@
     ST.Prefs.set('bulkExport', { scope: $('xScope').value, byCategory: o.byCategory, alphaSeparate: o.alphaSeparate, skipLocked: o.skipLocked, minSize: o.minSize });
     const g = S.game, src = G().src;
     const plan = BU.exportPlan(scopeEntries($('xScope').value), o);
-    if (!plan.items.length) return;
+    if (!plan.items.length) { toast('Nothing to export: no texture is left with these settings.', true); return; }
     const folder = g + '-originals';
     let dir = null, zw = null, where = '';
     if (window.showDirectoryPicker) {
-      try {
-        const root = await window.showDirectoryPicker({ id: 'sbts-export', mode: 'readwrite' });
-        dir = await root.getDirectoryHandle(folder, { create: true });
-        where = root.name + '/' + folder;
-      } catch (er) { if (er && er.name === 'AbortError') return; dir = null; }
+      let root = null;
+      try { root = await window.showDirectoryPicker({ id: 'sbts-export', mode: 'readwrite' }); } catch (er) { if (er && er.name === 'AbortError') return; }
+      if (root) {
+        // an earlier export in this folder is never overwritten without asking
+        let old = null;
+        try { old = await root.getDirectoryHandle(folder); } catch (er) { old = null; }
+        if (old) {
+          let clashes, text;
+          try {
+            clashes = BU.exportClashes(plan, await listNames(old, '', []));
+            let count = null;
+            if (clashes.indexOf(BU.MANIFEST) >= 0) count = BU.manifestCount(await (await (await old.getFileHandle(BU.MANIFEST)).getFile()).text());
+            text = BU.clashText(clashes, plan, count);
+          } catch (er) { toast('Could not look into ' + folder + ': ' + errText(er), true); return; }
+          if (clashes.length && !confirm(root.name + '/' + folder + ': ' + text + '\n\nOK = overwrite them, Cancel = stop (pick another folder or move the old export first).')) return;
+        }
+        try {
+          dir = await root.getDirectoryHandle(folder, { create: true });
+          where = root.name + '/' + folder;
+        } catch (er) { dir = null; }
+      }
     }
     if (!dir) zw = new Z.ZipWriter();
     const put = (rel, data) => (dir ? writeFile(dir, rel, data) : zw.add(folder + '/' + rel, data, /\.(json|txt)$/.test(rel) ? 8 : 0));
@@ -1080,6 +1097,16 @@
         await tick();
       }
       const cancelled = signal.aborted;
+      if (!done.length) {
+        endJob();
+        const box = $('xResult');
+        box.textContent = '';
+        box.append(el('p', { class: 'warn', text: 'Nothing exported' + (cancelled ? ' (cancelled)' : '') + '; ' + BU.MANIFEST + ' was not written.' }),
+          failed.length ? el('pre', { class: 'checklist', text: 'Not exported (' + failed.length + '):\n' + failed.join('\n') }) : null);
+        box.hidden = false;
+        toast('Nothing exported.', true);
+        return;
+      }
       const kept = Object.assign({}, plan, { items: done });
       await put(BU.MANIFEST, new TextEncoder().encode(JSON.stringify(BU.manifestFor(g, kept), null, 1) + '\n'));
       await put(BU.HOWTO, new TextEncoder().encode(BU.howToText(g, kept)));
@@ -1097,6 +1124,16 @@
 
   const fileOf = (f, path) => ({ path, size: f.size,
     head: async () => new Uint8Array(await f.slice(0, 64).arrayBuffer()), read: async () => new Uint8Array(await f.arrayBuffer()) });
+  // Paths of all files below a folder handle (names only, nothing is read).
+  async function listNames(dir, rel, out) {
+    for await (const [name, h] of dir.entries()) {
+      if (out.length > BU.LIMITS.maxZipEntries) throw new Error('more than ' + BU.LIMITS.maxZipEntries + ' files in this folder');
+      const r = rel ? rel + '/' + name : name;
+      if (h.kind === 'directory') await listNames(h, r, out);
+      else out.push(r);
+    }
+    return out;
+  }
   async function walkFiles(dir, rel, out) {
     for await (const [name, h] of dir.entries()) {
       if (out.length > BU.LIMITS.maxZipEntries) throw new Error('more than ' + BU.LIMITS.maxZipEntries + ' files in this folder');

@@ -8,15 +8,19 @@
 //        --name "My Pack" --author Me --version 1.0.0 --license CC-BY-4.0
 //        [--id me.my-pack] [--description TEXT] [--format compressed|lossless]
 //        [--alpha auto|orig|image] [--no-from4] [--priority normal|fallback]
-//        [--report <report.txt>]
+//        [--report <report.txt>] [--overwrite]
 //
-//   --alpha    auto (default): original alpha when an image has none;
-//              orig: always the original alpha; image: keep the image's own
-//   --no-from4 do not make the 2x image from the 4x image
+//   --alpha     auto (default): original alpha when an image has none;
+//               orig: always the original alpha; image: keep the image's own
+//   --no-from4  do not make the 2x image from the 4x image
+//   --overwrite replace an existing --out / --report file
 //
 // Prints the import report and the check of the pack (the launcher's rules).
-// Writes only --out (and --report). No network.
-// Exit 0 = green, 1 = yellow, 2 = red or nothing built, 64 = usage.
+// Writes only --out (and --report), never through links (symlinks or
+// junctions). No network.
+// Exit 0 = green and every matched file used, 1 = yellow, or files were
+// refused or failed (see the report), 2 = red or nothing built (no pack
+// written), 64 = usage.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -26,12 +30,12 @@ const BU = require('../js/core/bulk.js');
 const C = require('./common.js');
 
 const USAGE = 'usage: node cli/build-pack.js <export-folder> <upscaled-folder> --out <pack.sbpack> --name NAME --author AUTHOR --version 1.0.0 --license LICENSE\n' +
-  '       [--id ID] [--description TEXT] [--format compressed|lossless] [--alpha auto|orig|image] [--no-from4] [--priority normal|fallback] [--report FILE]';
+  '       [--id ID] [--description TEXT] [--format compressed|lossless] [--alpha auto|orig|image] [--no-from4] [--priority normal|fallback] [--report FILE] [--overwrite]';
 
 async function main(argv) {
   let a;
   try {
-    a = C.parseArgs(argv, ['--out', '--name', '--author', '--version', '--license', '--id', '--description', '--format', '--alpha', '--priority', '--report'], ['--no-from4']);
+    a = C.parseArgs(argv, ['--out', '--name', '--author', '--version', '--license', '--id', '--description', '--format', '--alpha', '--priority', '--report'], ['--no-from4', '--overwrite']);
   } catch (e) { console.error(e.message + '\n' + USAGE); return 64; }
   if (a.pos.length !== 2 || !a.out) { console.error(USAGE); return 64; }
   const fmt = a.format || 'compressed', alpha = a.alpha || 'auto', prio = a.priority || 'normal';
@@ -41,18 +45,24 @@ async function main(argv) {
   if (!/\.sbpack$/i.test(a.out)) { console.error('--out must end with .sbpack'); return 64; }
   const [expDir, upDir] = a.pos;
   for (const d of [expDir, upDir]) if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) { console.error(d + ' is not a folder'); return 64; }
+  // output files: checked now (links, existing files) and again when written
+  const outFiles = () => ({ out: C.outFile(a.out, a.overwrite, '--out'), report: a.report ? C.outFile(a.report, a.overwrite, '--report') : null });
+  try {
+    const o = outFiles();
+    if (o.report && o.report.toLowerCase() === o.out.toLowerCase()) { console.error('--report and --out must be different files'); return 64; }
+  } catch (e) { console.error(e.message); return 2; }
 
   // the export: metadata only, the originals are read for their alpha
+  const exp = C.outWriter(expDir); // reads only inside the export folder, never through links
   let man;
-  try { man = BU.parseManifest(fs.readFileSync(path.join(expDir, BU.MANIFEST), 'utf8')); } catch (e) { console.error(e.message); return 2; }
+  try { man = BU.parseManifest(exp.read(BU.MANIFEST).toString('utf8')); } catch (e) { console.error(e.message); return 2; }
   const meta = { name: a.name || '', author: a.author || '', version: a.version || '', license: a.license || '', description: a.description || '', game: man.game };
   meta.id = a.id || P.makeId(meta.author, meta.name);
   const errs = P.checkMeta(meta);
   if (errs.length) { console.error('pack info: ' + errs.join('; ')); return 64; }
-  const exp = C.outWriter(expDir); // used for its path check only (reading)
   const entries = new Map(man.textures.map((t) => [t.hash, t]));
   const origRGBA = async (e) => {
-    const img = await PNG.decodePNG(new Uint8Array(fs.readFileSync(exp.pathOf(e.file))), { maxSide: 4096 });
+    const img = await PNG.decodePNG(new Uint8Array(exp.read(e.file)), { maxSide: 4096 });
     if (img.w !== e.w || img.h !== e.h) throw new Error('original ' + e.file + ' has another size than in manifest.json');
     return img;
   };
@@ -104,13 +114,17 @@ async function main(argv) {
   const res = await P.validatePack(built.blob, { game: man.game });
   const text = BU.reportText(R, head);
   console.log(text);
-  fs.mkdirSync(path.dirname(path.resolve(a.out)), { recursive: true });
-  fs.writeFileSync(a.out, Buffer.from(await built.blob.arrayBuffer()));
-  if (a.report) fs.writeFileSync(a.report, text);
+  const o = outFiles();
+  if (o.report) fs.writeFileSync(o.report, text);
   for (const f of res.findings) console.log(P.findingText(f));
-  console.log('pack: ' + path.resolve(a.out) + '  (' + built.manifest.entries.length + ' textures, ' + (built.blob.size / 1048576).toFixed(1) + ' MB)');
   console.log('check: ' + res.verdict.toUpperCase());
-  return res.verdict === 'green' ? 0 : res.verdict === 'yellow' ? 1 : 2;
+  if (res.verdict === 'red') { console.error('pack not written: the check is RED (the launcher would refuse it)'); return 2; }
+  fs.writeFileSync(o.out, Buffer.from(await built.blob.arrayBuffer()));
+  console.log('pack: ' + o.out + '  (' + built.manifest.entries.length + ' textures, ' + (built.blob.size / 1048576).toFixed(1) + ' MB)');
+  // files that had a texture's hash but were not used
+  const refused = ['wrongShape', 'notUpscaled', 'tooLarge', 'badPng', 'failed', 'duplicates', 'ambiguous', 'maskBad'].reduce((n, k) => n + R[k].length, 0);
+  if (refused && res.verdict === 'green') console.error('note: ' + refused + ' file' + (refused === 1 ? ' was' : 's were') + ' refused or failed, see the report (exit 1)');
+  return res.verdict === 'green' && !refused ? 0 : 1;
 }
 
 main(process.argv.slice(2)).then((rc) => { process.exitCode = rc; }, (e) => { console.error('error: ' + (e && e.message ? e.message : e)); process.exitCode = 2; });
