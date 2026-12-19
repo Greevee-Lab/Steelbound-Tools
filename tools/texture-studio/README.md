@@ -126,6 +126,10 @@ the panels scroll together.
 The studio warns when your image has transparency but the original has none
 (the game may show holes) and the other way round.
 
+Many textures at once – for example with an external upscaler – go through
+the **Bulk** menu, see [Upscale many textures with an external
+tool](#upscale-many-textures-with-an-external-tool).
+
 Add **tags** and **notes** to any texture (where it appears, ideas, to-dos).
 **More › Export notes & tags** saves them as a small JSON file – it contains
 only hashes and your text, so you can share it with others who work on the
@@ -255,13 +259,125 @@ or after clearing the browser data, use **More › Load a pack into the
 workspace…** with your own `.sbpack`: its images, selection and pack details
 come back (BC7 images cannot be loaded back).
 
-## Optional: AI upscaling
+## Upscale many textures with an external tool
 
-The studio does not include or download any AI model. If you want to use an
-external upscaler of your choice: **Save PNG** the original or a sharp-scaled
-version, upscale it in that tool, and import the result. Check text, gauges
-and thin lines carefully – they are often better redrawn or scaled with
-*Scale2x*.
+Hundreds of textures one by one take long. The **Bulk** menu moves whole
+sets to an upscaler of your choice and back. The studio does not include,
+download or recommend any upscaler; it only prepares the files and reads the
+results. Examples of such tools are chaiNNer, Upscayl or the Real-ESRGAN
+command line – any program that writes PNG files works.
+
+### 1. Export the originals
+
+1. Filter the grid to what you want to upscale (for example *Cockpit*), or
+   select textures, or take all of them.
+2. **Bulk › Export originals…**, choose *shown*, *selected* or *all*, and
+   pick a folder. The studio writes a folder `sb-originals` (Line of
+   Contact: `loc-originals`) with:
+   - `<hash>.png` for each texture in its original size, with transparency –
+     in sub folders by category (switch off for one flat folder),
+   - `manifest.json` – game, tool version and per texture hash, size,
+     transparency, category and format (no pictures),
+   - `HOW-TO-UPSCALE.txt` – the short version of this section.
+3. Options: leave out textures smaller than a size (tiny textures gain
+   nothing), leave out *Not replaceable* ones (on by default), and
+   **transparency also as grey mask**: an extra `<hash>.alpha.png` (white =
+   visible) for each texture with transparency, because many upscalers drop
+   the alpha channel.
+
+Browsers without folder access download the same folder as one zip.
+
+### 2. Upscale them
+
+- Upscale into a **new folder** and keep the export folder as it is (the
+  command line route reads the originals from it).
+- **Keep the 16-digit hash in every file name.** Additions are fine:
+  `upscaled_0123456789abcdef_x4_out.png` is found, `texture1.png` is not.
+  Sub folders and upper/lower case do not matter.
+- **2× or 4×:** 4× gives the best result; the studio can make the 2× image
+  from it. Packs can carry both; the launcher's texture detail picks one.
+  Other factors with the same shape (3×, 8×, 2.5×) are resized to the nearest
+  slot – shrinking averages pixels, growing uses bicubic – and the report
+  lists them.
+- **Transparency:** if your upscaler drops it, the studio puts the original
+  transparency back (default). For smoother edges also upscale the
+  `<hash>.alpha.png` masks with the same factor; the studio uses them instead.
+  Upscalers that keep alpha often leave dark or light fringes along cut-out
+  edges – check them, or let the studio use the original alpha.
+- **Text, HUD and gauges:** AI upscalers tend to smear letters and thin lines.
+  **Bulk › Sharp scale many…** with *Keep text crisp* (on by default for HUD &
+  fonts) is often the better base for them.
+- **Tiling textures (ground, terrain, walls):** they repeat side by side. An
+  upscaler that sees only one copy makes the edges not fit – visible seams in
+  the game. Use the *tile* / *wrap* / *seamless* mode of your upscaler if it
+  has one, or pad the image with a copy of its opposite edges before
+  upscaling and cut the padding off afterwards.
+- **Large Line of Contact atlases:** the studio lists each 2048 × 2048 atlas
+  and its 1024 × 1024 tiles (`manifest.json` marks tiles with `tile_of`).
+  Upscale the tiles rather than the atlases: a tile fits every map that uses
+  it, and 4× of a tile (4096 px) needs far less memory than 4× of an atlas
+  (8192 px).
+
+### 3. Import the results
+
+1. **Bulk › Import upscaled folder…** and choose the folder (or several
+   files, or a zip).
+2. Options: **Transparency** – *original alpha when the image has none*
+   (default), *always the original alpha*, or *keep the image's own alpha*;
+   **make the 2× image from the 4× image** when there is no 2× file;
+   **replace images that are already there** (off: existing 2×/4× images
+   stay and are listed).
+3. The studio reads the files one by one (progress, **Cancel**) and ticks
+   every imported texture **in pack**. The report shows what was imported,
+   made from 4×, resized, skipped (already there, several files for one
+   slot), refused (other shape, not larger than the original, too large, not
+   a readable PNG) and which files it did not know. **Save report…** keeps it
+   as a text file.
+
+### 4. Check and build
+
+Look through the result in the detail view (for example filter *with my
+2×/4× images*), fix single textures with **Sharp scale**, **alpha…** or your
+own edits, then **Build pack…** as usual. The pack check shows right away
+whether the launcher accepts the pack.
+
+### On the command line
+
+The same rules without a browser, for scripts and command-line upscalers
+(Node.js 18 or newer, from a clone of this repository):
+
+1. Export the originals of your game image (or unpacked game folder):
+   ```
+   node tools/texture-studio/cli/bulk-export.js D:/Games/my-game.iso D:/work/sb-originals --alpha-separate
+   ```
+2. Run your upscaler on every PNG of `D:/work/sb-originals` (sub folders
+   included) and let it write into `D:/work/sb-upscaled`, keeping the hash in
+   the file names.
+3. Build and check the pack:
+   ```
+   node tools/texture-studio/cli/build-pack.js D:/work/sb-originals D:/work/sb-upscaled --out D:/work/my-hd-pack.sbpack --name "My HD Pack" --author me --version 1.0.0 --license CC-BY-4.0
+   ```
+
+`bulk-export.js` also takes `--game sb|loc`, `--only-category
+font_hud,cockpit,…`, `--min-size N` and `--flat`. `build-pack.js` takes
+`--id`, `--description`, `--format compressed|lossless`, `--alpha
+auto|orig|image`, `--no-from4`, `--priority normal|fallback` and `--report
+<file>`; it prints the import report and the pack check and exits with 0
+(green), 1 (yellow) or 2 (red or nothing built). Both write only into the
+output you name and never use the network.
+
+### Limits and memory
+
+- Imported images may be at most 8192 px on each side (4× of a 2048 × 2048
+  atlas); larger files, broken PNGs and zip entries that unpack to more than
+  their stated size are refused before they fill the memory.
+- The studio keeps one image at a time in memory while it imports or scales,
+  but every image is stored in the browser (IndexedDB). Thousands of 4×
+  images need several GB of disk space there; build packs by category if the
+  browser runs out of storage.
+- Exported originals and packs made from upscaled originals are still the
+  game's artwork. Keep them for yourself, or follow the rules of the site you
+  share on and **say that AI was used** (the GameBanana assistant asks).
 
 ## Troubleshooting
 
@@ -286,7 +402,8 @@ and thin lines carefully – they are often better redrawn or scaled with
 Plain HTML, CSS and JavaScript – no build step, no dependencies.
 
 - `js/core/` – PNG, DDS, BC1/BC3, ZIP, pack building and validation, the
-  GameBanana upload folder (`share.js`), pixel
+  GameBanana upload folder (`share.js`), bulk export and import for external
+  upscalers (`bulk.js`: name matching, factor and alpha rules, limits), pixel
   scaling, dump reading, and reading the game image: `xdvdfs.js` (disc image
   file system), `xpr.js` (BIN0/XPR0 texture containers, deswizzle, decoding),
   `sbt1.js` (texture ID) and `extract.js` (scan, categories, atlas tiles).
@@ -307,5 +424,41 @@ Plain HTML, CSS and JavaScript – no build step, no dependencies.
   [--credits TEXT] [--submit URL]` – “Prepare for GameBanana” on the command
   line (same code as the dialog, no network). `--example <out-folder>` builds
   a pack from self-made test patterns and exports it.
+- `cli/bulk-export.js` and `cli/build-pack.js` – the bulk route on the
+  command line (see above). `tests/fake-upscaler.js` stands in for an
+  external upscaler in the tests (nearest neighbour, drops alpha).
 
 The pack format follows Steelbound's open `PACK_FORMAT.md` (CC BY 4.0).
+
+## Changes
+
+### 0.3.0 – many textures at once
+
+- **Bulk › Export originals…**: the shown, selected or all textures as
+  `<hash>.png` in their original size, with `manifest.json` and
+  `HOW-TO-UPSCALE.txt`; sub folders by category, grey alpha masks, minimum
+  size. Into a folder, or a zip without folder access.
+- **Bulk › Import upscaled folder…**: a folder, files or a zip from any
+  upscaler. Matching by the hash in the file name (upscaler additions, sub
+  folders and case do not matter), the slot from the size (other factors
+  with the same shape are resized, other shapes refused), the original
+  transparency back when the upscaler dropped it, upscaled alpha masks,
+  2× made from 4×, existing images kept unless you choose to replace them.
+  Progress with Cancel and a report you can save.
+- **Bulk › Sharp scale many…**: a pixel method for many textures at once,
+  *Keep text crisp* for HUD & fonts.
+- **Command line:** `cli/bulk-export.js` and `cli/build-pack.js` – the whole
+  route from your game image to a checked pack with any command-line
+  upscaler, no browser needed.
+- **Safer with files from elsewhere:** PNG sizes are checked before
+  unpacking, unpacking is limited to what an image can hold
+  (decompression bombs), zip entries are size-limited.
+- Guide: the new section *Upscale many textures with an external tool*.
+
+### 0.2.0 and earlier
+
+Reading textures straight from the game image, 2× / 4× slots with import
+and sharp scaling, alpha helpers, pack building and checking, preparing a
+pack for GameBanana. See the
+[Releases page](https://github.com/Greevee-Lab/Steelbound-Tools/releases)
+for the downloads.

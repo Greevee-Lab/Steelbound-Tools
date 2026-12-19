@@ -29,7 +29,7 @@
   };
   const FAMILY_TO_GAME = { 'steel-battalion': 'sb', 'line-of-contact': 'loc' };
   const TOOL_NAME = 'Steelbound Texture Studio';
-  const TOOL_VERSION = '0.2.0';
+  const TOOL_VERSION = '0.3.0';
 
   // ---------------------------------------------------------------- ids
   function slug(s) {

@@ -14,7 +14,6 @@ const fs = require('fs');
 const X = require('../js/core/extract.js');
 const C = require('./common.js');
 
-
 async function main(argv) {
   const a = { in: null, out: null, compare: null, game: null };
   for (let i = 0; i < argv.length; i++) {

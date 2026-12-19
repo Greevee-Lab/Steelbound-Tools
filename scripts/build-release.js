@@ -16,7 +16,7 @@
 // js/app/app.js.
 //
 //   node scripts/build-release.js [--tool map-editor]           build
-//   node scripts/build-release.js --tag texture-studio-v0.2.0   build, and fail
+//   node scripts/build-release.js --tag texture-studio-v0.3.0   build, and fail
 //   node scripts/build-release.js --tool map-editor --tag map-editor-v0.2.0
 //                                                       unless the tag matches the version
 'use strict';
