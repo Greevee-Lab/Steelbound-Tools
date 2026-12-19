@@ -359,6 +359,18 @@
     return out;
   }
 
+  // Adds the result of one job to the report.
+  function recordResult(R, job, res) {
+    for (const slot of SLOTS) {
+      if (!res[slot]) continue;
+      const item = { file: job.file.path, hash: job.hash, slot, detail: res[slot].note };
+      if (slot !== job.slot) { R.derived.push(item); continue; }
+      R.assigned.push(item);
+      if (job.resized) R.resized.push({ file: job.file.path, hash: job.hash, slot, detail: job.W + ' x ' + job.H + ' (' + job.factor + 'x) -> ' + res[slot].w + ' x ' + res[slot].h });
+      if (job.mask) R.masks.push({ file: job.mask.file.path, hash: job.hash, slot });
+    }
+  }
+
   // Runs the jobs one by one (one image in memory at a time).
   // put(hash, slot, {rgba, w, h, note}, job) stores a result.
   async function runImport(plan, io, opts) {
@@ -369,16 +381,8 @@
       if (o.signal && o.signal.aborted) { R.cancelled = true; break; }
       try {
         const res = await materialize(job, io, o);
-        for (const slot of SLOTS) {
-          if (!res[slot]) continue;
-          await io.put(job.hash, slot, res[slot], job);
-          const item = { file: job.file.path, hash: job.hash, slot, detail: res[slot].note };
-          if (slot === job.slot) {
-            R.assigned.push(item);
-            if (job.resized) R.resized.push({ file: job.file.path, hash: job.hash, slot, detail: job.W + ' x ' + job.H + ' (' + job.factor + 'x) -> ' + res[slot].w + ' x ' + res[slot].h });
-            if (job.mask) R.masks.push({ file: job.mask.file.path, hash: job.hash, slot });
-          } else R.derived.push(item);
-        }
+        for (const slot of SLOTS) if (res[slot]) await io.put(job.hash, slot, res[slot], job);
+        recordResult(R, job, res);
       } catch (er) {
         if (er && er.name === 'AbortError') { R.cancelled = true; break; }
         R.failed.push({ file: job.file.path, hash: job.hash, slot: job.slot, detail: (er && er.message) || String(er) });
@@ -463,7 +467,7 @@
   }
 
   const api = { LIMITS, EXPORT_FORMAT, ALPHA_MODES, MANIFEST, HOWTO, baseName, safeRel, exportFile, matchName, classify,
-    exportPlan, manifestFor, howToText, alphaMask, parseManifest, planImport, materialize, runImport,
+    exportPlan, manifestFor, howToText, alphaMask, parseManifest, planImport, materialize, recordResult, runImport,
     summaryLine, reportText, reasonText, zipFiles, batchMethod };
   if (NODE) module.exports = api;
   else NS.bulk = api;

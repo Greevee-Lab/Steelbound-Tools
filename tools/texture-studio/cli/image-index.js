@@ -11,32 +11,9 @@
 // The output stays on your computer. Never share files made from game data.
 'use strict';
 const fs = require('fs');
-const path = require('path');
 const X = require('../js/core/extract.js');
+const C = require('./common.js');
 
-function fileReader(fd, size) {
-  return {
-    size,
-    async read(off, len) {
-      const b = Buffer.allocUnsafe(len);
-      let got = 0;
-      while (got < len) {
-        const { bytesRead } = await fd.read(b, got, len - got, off + got);
-        if (!bytesRead) throw new Error('short read');
-        got += bytesRead;
-      }
-      return new Uint8Array(b.buffer, b.byteOffset, len);
-    },
-  };
-}
-function walk(dir, rel, out) {
-  for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, d.name), r = rel ? rel + '/' + d.name : d.name;
-    if (d.isDirectory()) walk(p, r, out);
-    else if (d.isFile()) out.push({ abs: p, path: r, size: fs.statSync(p).size });
-  }
-  return out;
-}
 
 async function main(argv) {
   const a = { in: null, out: null, compare: null, game: null };
@@ -48,18 +25,9 @@ async function main(argv) {
     else { console.error('unknown argument ' + argv[i]); return 64; }
   }
   if (!a.in) { console.error('usage: node cli/image-index.js <image.iso | game folder> [--out index.json] [--compare dump/index.json] [--game sb|loc]'); return 64; }
-  const fds = [];
+  const g = await C.openGame(a.in);
+  const source = g.source;
   try {
-    let source;
-    if (fs.statSync(a.in).isDirectory()) {
-      const files = walk(a.in, '', []).map((f) => ({ path: f.path, size: f.size,
-        reader: () => ({ size: f.size, async read(off, len) { const fd = await fs.promises.open(f.abs, 'r'); try { return await fileReader(fd, f.size).read(off, len); } finally { await fd.close(); } } }) }));
-      source = X.fromFolder(files, path.basename(a.in));
-    } else {
-      const fd = await fs.promises.open(a.in, 'r');
-      fds.push(fd);
-      source = await X.fromImage(fileReader(fd, (await fd.stat()).size), path.basename(a.in));
-    }
     const lay = X.layout(source);
     const info = await X.detectGame(source, lay);
     const game = a.game || info.game;
@@ -102,7 +70,7 @@ async function main(argv) {
     }
     return 0;
   } finally {
-    for (const fd of fds) await fd.close();
+    await g.close();
   }
 }
 
