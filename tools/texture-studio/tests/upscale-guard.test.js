@@ -506,3 +506,62 @@ test('wide 4× models (ESRGAN: 64 channels at the output size) are accepted, mea
   const res = await R.upscaleImage(r, img, {});
   assert.strictEqual(res.w, 80); assert.strictEqual(res.h, 48);
 });
+
+test('wide model that needs sizes in steps of 32: measured above the second size or refused, never run above its measured tile', () => {
+  // SpaceToDepth(32) + DepthToSpace(32) force the alignment 32; Resize ×4 -> Conv 3->800 makes about
+  // 12800 values per input pixel in one tensor (within 64 KB per pixel): the largest tile would round to 96 × 64,
+  // no more pixels than the second size (64 × 96) - the growth check would say nothing
+  const C = 800;
+  const w1 = Array.from({ length: C * 3 * 9 }, (v, i) => ((i * 7) % 13 - 6) / 500), w2 = Array.from({ length: 3 * C * 9 }, (v, i) => ((i * 5) % 11 - 5) / 5000);
+  const m = W.model({
+    nodes: [
+      { op: 'SpaceToDepth', inputs: ['input'], outputs: ['s'], attrs: { blocksize: 32 } },
+      { op: 'DepthToSpace', inputs: ['s'], outputs: ['x'], attrs: { blocksize: 32, mode: 'DCR' } },
+      { op: 'Resize', inputs: ['x', '', 'scales'], outputs: ['up'], attrs: { mode: 'nearest', coordinate_transformation_mode: 'asymmetric', nearest_mode: 'floor' } },
+      { op: 'Conv', inputs: ['up', 'w1'], outputs: ['c1'], attrs: { kernel_shape: [3, 3], pads: [1, 1, 1, 1] } },
+      { op: 'Conv', inputs: ['c1', 'w2'], outputs: ['c2'], attrs: { kernel_shape: [3, 3], pads: [1, 1, 1, 1] } },
+      { op: 'Add', inputs: ['c2', 'up'], outputs: ['output'] },
+    ],
+    inits: [{ name: 'w1', dims: [C, 3, 3, 3], data: w1 }, { name: 'w2', dims: [3, C, 3, 3], data: w2 }, { name: 'scales', dims: [4], data: [1, 1, 4, 4] }],
+    inputs: [{ name: 'input', dims: [1, 3, 'h', 'w'] }], outputs: [{ name: 'output', dims: [1, 3, 'H', 'W'] }],
+  });
+  assert.throws(() => load(m), (e) => e instanceof O.ModelError && /too large/.test(e.message));
+  // the same model with fewer channels is accepted: measured at 128 or more, tiles within it
+  const c2 = 64, m2 = W.model({
+    nodes: [
+      { op: 'SpaceToDepth', inputs: ['input'], outputs: ['s'], attrs: { blocksize: 32 } },
+      { op: 'DepthToSpace', inputs: ['s'], outputs: ['x'], attrs: { blocksize: 32, mode: 'DCR' } },
+      { op: 'Resize', inputs: ['x', '', 'scales'], outputs: ['up'], attrs: { mode: 'nearest', coordinate_transformation_mode: 'asymmetric', nearest_mode: 'floor' } },
+      { op: 'Conv', inputs: ['up', 'w1'], outputs: ['c1'], attrs: { kernel_shape: [3, 3], pads: [1, 1, 1, 1] } },
+      { op: 'Conv', inputs: ['c1', 'w2'], outputs: ['c2'], attrs: { kernel_shape: [3, 3], pads: [1, 1, 1, 1] } },
+      { op: 'Add', inputs: ['c2', 'up'], outputs: ['output'] },
+    ],
+    inits: [{ name: 'w1', dims: [c2, 3, 3, 3], data: w1.slice(0, c2 * 27) }, { name: 'w2', dims: [3, c2, 3, 3], data: w2.slice(0, 3 * c2 * 9) }, { name: 'scales', dims: [4], data: [1, 1, 4, 4] }],
+    inputs: [{ name: 'input', dims: [1, 3, 'h', 'w'] }], outputs: [{ name: 'output', dims: [1, 3, 'H', 'W'] }],
+  });
+  const info = load(m2);
+  assert.strictEqual(info.align, 32);
+  assert.ok(info.maxTile >= 96 && info.maxTile % 32 === 0, 'largest tile ' + info.maxTile);
+  for (const be of ['cpu', 'webgpu']) {
+    const p = T.planTiles(1000, 700, T.tileOptions(info, be, 1 << 30));
+    for (const t of p.tiles) assert.ok(t.iw <= info.maxTile && t.ih <= info.maxTile, be + ': tile input ' + t.iw + ' × ' + t.ih + ' above ' + info.maxTile);
+  }
+});
+
+test('tile options: the model input never exceeds the measured largest tile, whatever the numbers (32 texel floor, odd values)', () => {
+  const base = { factor: 4, channels: 3, macsPerPixel: 2e6, maxConvPerPixel: 1e6, bytesPerPixel: 4096, maxTensorPerPixel: 2048 };
+  for (const align of [1, 2, 4, 8, 16, 32, 64]) {
+    for (const maxTile of [64, 96, 128, 200, 339, 416, 5000, 0, -5, NaN, undefined]) {
+      for (const receptive of [1, 9, 16, 40]) {
+        const info = Object.assign({}, base, { align, maxTile, receptive });
+        const cap = Number.isFinite(maxTile) && maxTile > 0 ? Math.min(N.LIMITS.maxTile, maxTile) : N.LIMITS.maxTile;
+        for (const be of ['cpu', 'webgpu']) {
+          const o = T.tileOptions(info, be, 1 << 30);
+          assert.ok(Number.isInteger(o.tile) && o.tile >= 1, 'tile ' + o.tile);
+          const p = T.planTiles(777, 513, o);
+          for (const t of p.tiles) assert.ok(t.iw <= Math.max(align, Math.floor(cap / align) * align) && t.ih <= Math.max(align, Math.floor(cap / align) * align), [be, align, maxTile, receptive, t.iw, t.ih].join(' '));
+        }
+      }
+    }
+  }
+});

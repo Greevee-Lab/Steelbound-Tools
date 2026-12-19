@@ -957,9 +957,11 @@ function sbtsUpscaleNet() {
     // its largest tile is smaller (with room to spare), it is measured there
     // and never runs above it (info.maxTile, upscale-tile tileOptions)
     const valuesPerPx = r2.stats.maxTensor / 4 / px;
+    // (both sides, after the alignment, at least LIMITS.minTile: above the
+    // second size, so the growth check below means something)
     const side = Math.min(LIMITS.maxTile, Math.floor(Math.sqrt(MAX_VALUES / 1.25 / Math.max(1, valuesPerPx))) + 16);
-    if (side < LIMITS.minTile) fail('the model makes a tensor that is too large (' + Math.round(valuesPerPx) + ' values per pixel)');
     const h3 = align * Math.floor(side / align), w3 = align * Math.floor((side - 16) / align), px3 = h3 * w3;
+    if (Math.min(h3, w3) < LIMITS.minTile) fail('the model makes a tensor that is too large (' + Math.round(valuesPerPx) + ' values per pixel)');
     const r3 = dryRun(net, h3, w3);
     if (r3.dims[2] !== h3 * f || r3.dims[3] !== w3 * f) fail('the output size does not follow the input size');
     limits(r3.stats, px3);

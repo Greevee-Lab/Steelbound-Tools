@@ -255,7 +255,7 @@
     const topt = T.tileOptions(info, runner.backend, runner.maxBuffer);
     if (o.tile) topt.tile = o.tile;
     // several CPU workers: small textures in several tiles, so every worker has work
-    else if (runner.parallel > 1) topt.tile = Math.max(32, Math.min(topt.tile, Math.ceil(Math.max(w, h) / Math.ceil(Math.sqrt(runner.parallel)))));
+    else if (runner.parallel > 1) topt.tile = Math.max(Math.min(32, topt.tile), Math.min(topt.tile, Math.ceil(Math.max(w, h) / Math.ceil(Math.sqrt(runner.parallel)))));
     const plan = T.planTiles(w, h, topt);
     const out = new Uint8Array(w * f * h * f * 4);
     const passes = [{ src: rgb, channel: undefined }];

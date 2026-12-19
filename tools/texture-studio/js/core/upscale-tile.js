@@ -226,9 +226,12 @@
       // moves) and its values within the memory of one worker
       side = Math.floor(Math.min(Math.min(128, Math.sqrt(3e10 / Math.max(1, info.macsPerPixel))) - 2 * ctx, Math.sqrt(MEM.cpuTile / bpp) - 2 * ctx - 2 * overlap));
     }
-    // never larger than the largest tile the model was measured at (upscale-net analyze)
-    side = Math.min(side, Math.floor(Math.min(NET.LIMITS.maxTile, info.maxTile || NET.LIMITS.maxTile) / align) * align - 2 * ctx - 2 * overlap);
-    side = Math.max(32, side);
+    // never larger than the largest tile the model was measured at (upscale-net
+    // analyze): the model input (core, blend bands and context, rounded up to
+    // the alignment) stays within it, also when the 32 texel floor would not
+    const measured = Number.isFinite(info.maxTile) && info.maxTile > 0 ? Math.min(NET.LIMITS.maxTile, info.maxTile) : NET.LIMITS.maxTile;
+    const most = Math.floor(measured / align) * align - 2 * ctx - 2 * overlap;
+    side = Math.min(Math.max(32, Math.min(side, most)), Math.max(1, most));
     return { tile: side, overlap, ctx, align };
   }
   // The hard memory limit for one run of a tile on this backend: the largest
