@@ -115,8 +115,21 @@
   // ------------------------------------------------------------------ categories
   // Suggestion from the container (and, for Line of Contact, size/format),
   // following the client's dump rules. Players can change it per texture.
-  function category(game, src, t) {
+  // Steel Battalion keeps HUD sheets and fonts in containers with other
+  // things (TEXOBJ: buildings, sky, cockpit parts; ADVANCE: menu pictures);
+  // their format tells them apart: the HUD and monitor text sheets in TEXOBJ
+  // are 256 x 256 without mip levels in DXT3 or 32-bit ARGB (everything
+  // else there is mip-mapped or DXT1, or another size), the text sheets of
+  // the menus in ADVANCE are DXT3 without soft alpha and its fonts and
+  // buttons small DXT1 cut-outs (its pictures: DXT1, opaque or larger, or
+  // DXT3 with soft alpha). alphaKind: 'none' | '1bit' | 'full'.
+  function category(game, src, t, alphaKind) {
     const s = src.toLowerCase(), w = t.w, h = t.h, c = t.code;
+    if (game === 'sb' && s.indexOf('texobj') >= 0 && t.mips === 1 && w === 256 && h === 256 && (c === 0x0E || c === 0x06 || c === 0x12)) return ['font_hud', 'container + format (HUD and text sheets)'];
+    if (game === 'sb' && s.indexOf('advance') >= 0) {
+      if (c === 0x0E && (alphaKind === 'none' || alphaKind === '1bit')) return ['font_hud', 'container + format (menu text sheets)'];
+      if (c === 0x0C && alphaKind === '1bit' && Math.max(w, h) <= 256) return ['font_hud', 'container + format (fonts and buttons)'];
+    }
     if (game === 'loc' && s.indexOf('texture.bin') >= 0) {
       if (w === 1024 && h === 512 && c === 0x0C) return ['cockpit', 'size rule'];
       if (w === 128 && h === 128 && c === 0x0C) return ['menu', 'size rule (pilot portraits)'];
@@ -246,7 +259,7 @@
     for (const r of records) {
       const e = by.get(r.hash);
       if (e) { e.uses++; continue; }
-      const [cat, why] = r.tile ? ['buildings', 'atlas tile'] : category(game, r.src, r.t);
+      const [cat, why] = r.tile ? ['buildings', 'atlas tile'] : category(game, r.src, r.t, r.alphaKind);
       by.set(r.hash, {
         hash: r.hash, w: r.t.w, h: r.t.h, file: r.hash + '.png', fmt: r.t.fmt, mips: r.t.mips,
         alphaKind: r.alphaKind, category: cat, catReason: why, uses: 1, draw2d: 0, draw3d: 0,

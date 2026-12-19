@@ -186,6 +186,35 @@ test('category suggestions follow the container (and size rules for Line of Cont
   assert.equal(X.category('sb', 'bin/other.bin', t(0x0C, 64, 64))[0], 'unknown');
 });
 
+test('Steel Battalion: HUD and text sheets in shared containers are told apart by their format', () => {
+  const t = (code, w, h, mips) => ({ code, w, h, mips });
+  const cat = (src, tt, a) => X.category('sb', src, tt, a)[0];
+  // TEXOBJ: HUD and monitor text sheets are 256 × 256, no mip levels, DXT3 or 32-bit ARGB
+  for (const code of [0x0E, 0x06, 0x12]) for (const a of ['none', '1bit', 'full']) assert.equal(cat('BIN/TEXOBJ.bin', t(code, 256, 256, 1), a), 'font_hud', code + ' ' + a);
+  assert.match(X.category('sb', 'BIN/TEXOBJ.bin', t(0x0E, 256, 256, 1), 'full')[1], /HUD/);
+  // buildings, trees, sky, clouds and cockpit parts stay where they were
+  assert.equal(cat('BIN/TEXOBJ.bin', t(0x0C, 256, 256, 1), 'none'), 'buildings'); // DXT1 (cockpit parts)
+  assert.equal(cat('BIN/TEXOBJ.bin', t(0x0E, 256, 256, 9), 'full'), 'buildings'); // mip-mapped (trees)
+  assert.equal(cat('BIN/TEXOBJ.bin', t(0x0E, 512, 256, 1), 'full'), 'buildings'); // other size (clouds)
+  assert.equal(cat('BIN/TEXOBJ.bin', t(0x06, 128, 128, 1), 'none'), 'buildings');
+  assert.equal(cat('BIN/TEXOBJ.bin', t(0x0C, 1024, 512, 1), 'none'), 'buildings'); // sky
+  // ADVANCE: menu text sheets (DXT3 without soft alpha), fonts and buttons (small DXT1 cut-outs)
+  assert.equal(cat('BIN/ADVANCE.bin', t(0x0E, 512, 512, 1), '1bit'), 'font_hud');
+  assert.equal(cat('BIN/ADVANCE.bin', t(0x0E, 1024, 512, 1), 'none'), 'font_hud');
+  assert.equal(cat('BIN/ADVANCE.bin', t(0x0C, 128, 256, 1), '1bit'), 'font_hud');
+  assert.equal(cat('BIN/ADVANCE.bin', t(0x0C, 256, 128, 1), '1bit'), 'font_hud');
+  // menu pictures stay menu
+  assert.equal(cat('BIN/ADVANCE.bin', t(0x0E, 512, 512, 1), 'full'), 'menu');
+  assert.equal(cat('BIN/ADVANCE.bin', t(0x0C, 512, 512, 1), '1bit'), 'menu');
+  assert.equal(cat('BIN/ADVANCE.bin', t(0x0C, 256, 256, 1), 'none'), 'menu');
+  assert.equal(cat('BIN/ADVANCE.bin', t(0x0C, 1024, 1024, 1), 'none'), 'menu');
+  // without the alpha kind (older callers) nothing in ADVANCE becomes HUD
+  assert.equal(cat('BIN/ADVANCE.bin', t(0x0E, 512, 512, 1)), 'menu');
+  // Line of Contact keeps its own rules
+  assert.equal(X.category('loc', 'bin/TEXTURE.bin', t(0x0E, 256, 128, 1), 'full')[0], 'effects');
+  assert.equal(X.category('loc', 'bin/TEXTURE.bin', t(0x0E, 256, 256, 1), 'full')[0], 'unknown');
+});
+
 test('command line: summary, index and comparison with a dump index', () => {
   const os = require('os'), fs = require('fs'), path = require('path'), { execFileSync } = require('child_process');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbts-cli-'));

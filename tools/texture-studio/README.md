@@ -84,7 +84,9 @@ source container name.
 
 Categories are a suggestion: from the game image they come from the
 container a texture is stored in (for example mission terrain, monitor
-pictures, menus) and, for Line of Contact, from size and format; from a dump
+pictures, menus) and from size and format (Line of Contact; the HUD, text
+sheets and fonts that Steel Battalion stores with buildings and menu
+pictures go to *HUD & fonts*); from a dump
 they come from Steelbound's guess. If one is wrong, change **Category in
 pack** in the detail view; packs use your choice (the launcher uses
 categories for its per-category detail limits).
