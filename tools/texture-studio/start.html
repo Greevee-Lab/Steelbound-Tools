@@ -29,6 +29,14 @@
   <span class="spacer"></span>
   <button id="btnBuild" disabled title="Build a .sbpack from your images">Build pack…</button>
   <button id="btnCheck" title="Validate .sbpack files and see conflicts">Check packs…</button>
+  <details class="menu" id="bulkMenu">
+    <summary title="Many textures at once, for example with an external upscaler">Bulk</summary>
+    <div class="menu-body">
+      <button id="btnBulkExport" title="Save the originals as PNG files for an external upscaler">Export originals…</button>
+      <button id="btnBulkImport" title="Bring upscaled PNG files back (matched by the hash in the file name)">Import upscaled folder…</button>
+      <button id="btnBulkScale" title="Sharp scale the shown or selected textures">Sharp scale many…</button>
+    </div>
+  </details>
   <details class="menu">
     <summary>More</summary>
     <div class="menu-body">
@@ -231,6 +239,53 @@
   <div class="actions"><button id="cClose">Close</button></div>
 </dialog>
 
+<dialog id="exportDlg">
+  <h2>Export originals</h2>
+  <p class="muted">Saves each texture as <code>&lt;hash&gt;.png</code> in its original size (with transparency), plus <code>manifest.json</code> and <code>HOW-TO-UPSCALE.txt</code>, into a folder <code>&lt;game&gt;-originals</code>. Upscale the files with a tool of your choice and bring them back with <b>Bulk › Import upscaled folder…</b>. The files come from your own game: keep them to yourself.</p>
+  <div class="grid2">
+    <label class="field"><span>Textures</span><select id="xScope"><option value="shown">shown (current filter)</option><option value="sel">selected</option><option value="all">all of this game</option></select></label>
+    <label class="field"><span>Leave out smaller than (px, longer side)</span><input id="xMin" type="number" min="0" max="4096" step="1" value="0"></label>
+    <label class="inline"><input type="checkbox" id="xByCat" checked> sub folders by category</label>
+    <label class="inline"><input type="checkbox" id="xAlpha"> transparency also as grey mask (<code>&lt;hash&gt;.alpha.png</code>)</label>
+    <label class="inline"><input type="checkbox" id="xLocked" checked> leave out "Not replaceable"</label>
+  </div>
+  <p id="xSummary" class="summary"></p>
+  <div class="actions"><button id="xGo" class="primary">Export…</button><button id="xClose">Close</button></div>
+  <div id="xResult" hidden></div>
+</dialog>
+
+<dialog id="importDlg">
+  <h2>Import upscaled textures</h2>
+  <p class="muted">Pick the folder with your upscaled PNG files – or several files, or a zip. Each file is matched by the 16-digit hash in its name; additions of upscalers (<code>_x4</code>, <code>-4x</code>, <code>_out</code>, model names) and sub folders do not matter. Exactly 2× or 4× fills that slot; the same shape at another size goes to the nearest slot (resized), another shape is refused. Imported textures are ticked <b>in pack</b>.</p>
+  <div class="grid2">
+    <label class="field"><span>Transparency</span><select id="iAlpha"><option value="auto">original alpha when the image has none</option><option value="orig">always the original alpha</option><option value="image">keep the image's own alpha</option></select></label>
+    <span></span>
+    <label class="inline"><input type="checkbox" id="iFrom4" checked> make the 2× image from the 4× image when there is no 2× file</label>
+    <label class="inline"><input type="checkbox" id="iOverwrite"> replace images that are already there</label>
+  </div>
+  <p class="muted small">Upscaled <code>&lt;hash&gt;.alpha.png</code> masks are used for the transparency when the original has some.</p>
+  <div class="actions"><button id="iFolder" class="primary">Choose folder…</button><button id="iFiles">Choose files or zip…</button><button id="iClose">Close</button></div>
+  <input id="iDirInput" type="file" webkitdirectory multiple hidden>
+  <input id="iFileInput" type="file" accept=".png,.zip,image/png,application/zip" multiple hidden>
+  <div id="iResult" hidden></div>
+</dialog>
+
+<dialog id="scaleDlg">
+  <h2>Sharp scale many textures</h2>
+  <p class="muted">Makes 2× / 4× images from the originals with classic pixel methods (no AI) – a quick starting point for many textures at once.</p>
+  <div class="grid2">
+    <label class="field"><span>Textures</span><select id="kScope"><option value="shown">shown (current filter)</option><option value="sel">selected</option></select></label>
+    <label class="field"><span>Method</span><select id="kMethod"><option value="scale2x">Scale2x (edges, text)</option><option value="bicubic">Bicubic (smooth)</option><option value="nearest">Nearest (blocky, exact)</option><option value="crisp">Keep text crisp (text, HUD)</option></select></label>
+    <div class="field"><span>Slots</span><div class="row"><label class="inline"><input type="checkbox" id="kX2" checked> 2×</label><label class="inline"><input type="checkbox" id="kX4" checked> 4×</label></div></div>
+    <span></span>
+    <label class="inline"><input type="checkbox" id="kCrisp" checked> "Keep text crisp" for HUD &amp; fonts</label>
+    <label class="inline"><input type="checkbox" id="kOverwrite"> replace images that are already there</label>
+  </div>
+  <p id="kSummary" class="summary"></p>
+  <div class="actions"><button id="kGo" class="primary">Scale</button><button id="kClose">Close</button></div>
+  <p id="kResult" hidden></p>
+</dialog>
+
 <dialog id="gameDlg">
   <h2>Which game is this from?</h2>
   <p class="muted" id="gameDlgText">The folder does not say it. Steelbound writes Line of Contact dumps into a <code>loc</code> folder.</p>
@@ -253,6 +308,8 @@ tex_dump_dir=D:/SteelboundTextures</pre>
     <p><b>Sharp scale</b> creates a starting point from the original with classic pixel methods (no AI). Export it with <b>Save PNG</b>, paint over it in any image editor and import it again. Scaled originals are still the game's artwork: keep packs made only from them for yourself.</p>
     <p>For text and HUD use <i>Keep text crisp</i>; for cut-out icons with hard edges use <i>alpha… › smooth alpha edges</i>. Save such textures as BC3 (or RGBA8): BC1 only keeps hard 1-bit edges.</p>
     <p>Optional: you can upscale with an external AI tool of your choice and import the result as PNG. Nothing like that is bundled here.</p>
+    <h3>Many textures at once</h3>
+    <p><b>Bulk › Export originals…</b> saves the shown, selected or all textures as <code>&lt;hash&gt;.png</code> with a <code>manifest.json</code> and <code>HOW-TO-UPSCALE.txt</code>. Upscale them with any tool you like (keep the hash in the file names), then use <b>Bulk › Import upscaled folder…</b>: files are matched by the hash, the factor comes from the size, the original transparency is put back when the upscaler dropped it, and a report lists everything that was imported, skipped or refused. <b>Bulk › Sharp scale many…</b> applies a pixel method to many textures (text and HUD with <i>Keep text crisp</i>).</p>
     <h3>3. Build and install</h3>
     <p>Tick <b>in pack</b> for the textures you want (or filter, for example <i>Cockpit</i>, and use <b>Select shown</b>), then <b>Build pack…</b>. The pack is checked right away with the launcher's rules. In the launcher open <b>Packs</b>, use <b>+ Add pack…</b> or drop the file onto the window, and pick the texture detail 2× or 4×.</p>
     <h3>4. Share on GameBanana (optional)</h3>
@@ -281,6 +338,7 @@ tex_dump_dir=D:/SteelboundTextures</pre>
 <script src="js/core/xpr.js"></script>
 <script src="js/core/xdvdfs.js"></script>
 <script src="js/core/extract.js"></script>
+<script src="js/core/bulk.js"></script>
 <script src="js/app/store.js"></script>
 <script src="js/app/app.js"></script>
 </body>

@@ -2,7 +2,7 @@
 // app.js - Texture Studio user interface. Runs fully offline in the browser.
 (function () {
   'use strict';
-  const { png: PNG, bc: BC, dds: DDS, sbpack: P, scale: SC, dump: DU, store: ST, extract: EX, share: SH } = globalThis.SBTS;
+  const { png: PNG, bc: BC, dds: DDS, sbpack: P, scale: SC, dump: DU, store: ST, extract: EX, share: SH, bulk: BU, zip: Z } = globalThis.SBTS;
   const $ = (id) => document.getElementById(id);
   const GAME_NAME = { sb: 'Steel Battalion', loc: 'Line of Contact' };
   const SLOTS = ['x2', 'x4'];
@@ -70,12 +70,14 @@
   }
 
   // ---------------------------------------------------------------- variants
-  async function putVariant(g, hash, slot, rgba, w, h, meta) {
+  // keep: false for bulk work (no pixels kept in memory, metadata saved by the caller)
+  async function putVariant(g, hash, slot, rgba, w, h, meta, keep) {
     const png = await PNG.encodePNG(rgba, w, h);
     const m = Object.assign({ w, h, kind: 'manual', derived: false, fmt: 'auto', source: '' }, meta, { alpha: PNG.alphaKind(rgba) });
     await ST.Variants.put(g, hash, slot, { png, meta: m });
     S.vmeta[vk(g, hash, slot)] = m;
-    S.cache.set(vk(g, hash, slot), { w, h, data: rgba });
+    if (keep === false) { S.cache.delete(vk(g, hash, slot)); return; }
+    cachePut(vk(g, hash, slot), { w, h, data: rgba });
     saveVmeta();
   }
   async function delVariant(g, hash, slot) {
@@ -97,14 +99,18 @@
     S.cache.set(k, v);
     if (S.cache.size > 24) S.cache.delete(S.cache.keys().next().value);
   }
-  async function origRGBA(e) {
+  // keep: false for bulk work (read without filling the cache)
+  async function origRGBA(e, keep) {
     const k = 'orig:' + S.game + ':' + e.hash;
     if (S.cache.has(k)) return S.cache.get(k);
-    if (G().src.getRGBA) { cachePut(k, await G().src.getRGBA(e)); return S.cache.get(k); }
-    const f = await G().src.getFile(e.file);
-    const img = await PNG.decodePNG(new Uint8Array(await f.arrayBuffer()));
-    cachePut(k, { w: img.w, h: img.h, data: img.data });
-    return S.cache.get(k);
+    let img;
+    if (G().src.getRGBA) img = await G().src.getRGBA(e);
+    else {
+      const d = await PNG.decodePNG(new Uint8Array(await (await G().src.getFile(e.file)).arrayBuffer()));
+      img = { w: d.w, h: d.h, data: d.data };
+    }
+    if (keep !== false) cachePut(k, img);
+    return img;
   }
   function fmtFor(meta, mode) {
     if (meta.fmt === 'RGBA8' || meta.fmt === 'BC1' || meta.fmt === 'BC3') return meta.fmt;
@@ -934,15 +940,7 @@
   }
   async function writeFolder(root, folder, files) {
     const dir = await root.getDirectoryHandle(folder, { create: true });
-    for (const f of files) {
-      const parts = f.path.split('/');
-      let d = dir;
-      for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p, { create: true });
-      const fh = await d.getFileHandle(parts[parts.length - 1], { create: true });
-      const w = await fh.createWritable();
-      await w.write(f.data);
-      await w.close();
-    }
+    for (const f of files) await writeFile(dir, f.path, f.data);
   }
   async function doShare() {
     const sh = S.share;
@@ -982,6 +980,264 @@
       el('p', { class: 'muted', text: 'After the upload paste the address of your mod page above (Your GameBanana page). It is saved for this pack project and goes into the next build.' }));
     out.hidden = false;
     toast('GameBanana files prepared.');
+  }
+
+  // ---------------------------------------------------------------- bulk: external upscalers
+  // Export originals as <hash>.png (+ manifest.json, HOW-TO-UPSCALE.txt),
+  // import the upscaled files back (matched by the hash in the name), sharp
+  // scale many textures. One image in memory at a time; Cancel stops between images.
+  function needGame() { if (G()) return true; toast('Open your game image (or a dump folder) first.', true); return false; }
+  function scopeEntries(scope) {
+    const g = G();
+    if (scope === 'all') return g.entries.slice();
+    if (scope === 'sel') return Array.from(S.sel[S.game]).map((h) => g.byHash.get(h)).filter(Boolean);
+    return S.filtered.slice();
+  }
+  // The progress box is not in the top layer: the dialog steps aside while a
+  // job runs (so Cancel can be reached) and comes back with the result.
+  let jobDlg = null;
+  function startJob(dlgId) {
+    scanAbort = new AbortController();
+    $('busyCancel').hidden = false;
+    jobDlg = dlgId ? $(dlgId) : null;
+    if (jobDlg && jobDlg.open) jobDlg.close();
+    return scanAbort.signal;
+  }
+  function endJob() {
+    busy(false);
+    $('busyCancel').hidden = true;
+    saveVmeta();
+    if (jobDlg && !jobDlg.open) jobDlg.showModal();
+    jobDlg = null;
+  }
+  function exportOpts() {
+    const min = Math.max(0, Math.min(4096, Math.floor(Number($('xMin').value) || 0)));
+    return { byCategory: $('xByCat').checked, alphaSeparate: $('xAlpha').checked, skipLocked: $('xLocked').checked, minSize: min, categoryOf: catOf };
+  }
+  function updateExportSummary() {
+    if (!G()) return;
+    const plan = BU.exportPlan(scopeEntries($('xScope').value), exportOpts());
+    const na = plan.items.filter((x) => x.alphaFile).length;
+    $('xSummary').textContent = plan.items.length + ' textures' + (na ? ' (+ ' + na + ' alpha masks)' : '') +
+      (plan.skipped.small ? ' · ' + plan.skipped.small + ' smaller ones left out' : '') + (plan.skipped.locked ? ' · ' + plan.skipped.locked + ' not replaceable left out' : '');
+    $('xGo').disabled = !plan.items.length;
+  }
+  function openExport() {
+    if (!needGame()) return;
+    const p = ST.Prefs.get('bulkExport', {});
+    if (p.scope) $('xScope').value = p.scope;
+    if (p.byCategory !== undefined) $('xByCat').checked = p.byCategory;
+    if (p.alphaSeparate !== undefined) $('xAlpha').checked = p.alphaSeparate;
+    if (p.skipLocked !== undefined) $('xLocked').checked = p.skipLocked;
+    if (p.minSize !== undefined) $('xMin').value = String(p.minSize);
+    $('xResult').hidden = true;
+    $('xResult').textContent = '';
+    updateExportSummary();
+    $('exportDlg').showModal();
+  }
+  async function writeFile(dir, rel, data) {
+    const parts = rel.split('/');
+    let d = dir;
+    for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p, { create: true });
+    const fh = await d.getFileHandle(parts[parts.length - 1], { create: true });
+    const w = await fh.createWritable();
+    await w.write(data);
+    await w.close();
+  }
+  async function doExport() {
+    const o = exportOpts();
+    ST.Prefs.set('bulkExport', { scope: $('xScope').value, byCategory: o.byCategory, alphaSeparate: o.alphaSeparate, skipLocked: o.skipLocked, minSize: o.minSize });
+    const g = S.game, src = G().src;
+    const plan = BU.exportPlan(scopeEntries($('xScope').value), o);
+    if (!plan.items.length) return;
+    const folder = g + '-originals';
+    let dir = null, zw = null, where = '';
+    if (window.showDirectoryPicker) {
+      try {
+        const root = await window.showDirectoryPicker({ id: 'sbts-export', mode: 'readwrite' });
+        dir = await root.getDirectoryHandle(folder, { create: true });
+        where = root.name + '/' + folder;
+      } catch (er) { if (er && er.name === 'AbortError') return; dir = null; }
+    }
+    if (!dir) zw = new Z.ZipWriter();
+    const put = (rel, data) => (dir ? writeFile(dir, rel, data) : zw.add(folder + '/' + rel, data, /\.(json|txt)$/.test(rel) ? 8 : 0));
+    const signal = startJob('exportDlg');
+    const done = [], failed = [];
+    try {
+      for (let i = 0; i < plan.items.length; i++) {
+        if (signal.aborted) break;
+        const it = plan.items[i];
+        busy('Exporting ' + (i + 1) + ' / ' + plan.items.length + '…', i / plan.items.length);
+        try {
+          const bytes = new Uint8Array(await (await src.getFile(it.e.file)).arrayBuffer());
+          await put(it.file, bytes);
+          if (it.alphaFile) {
+            const img = await PNG.decodePNG(bytes);
+            await put(it.alphaFile, await PNG.encodePNG(BU.alphaMask(img.data), img.w, img.h));
+          }
+          done.push(it);
+        } catch (er) { failed.push(it.hash + ': ' + errText(er)); }
+        await tick();
+      }
+      const cancelled = signal.aborted;
+      const kept = Object.assign({}, plan, { items: done });
+      await put(BU.MANIFEST, new TextEncoder().encode(JSON.stringify(BU.manifestFor(g, kept), null, 1) + '\n'));
+      await put(BU.HOWTO, new TextEncoder().encode(BU.howToText(g, kept)));
+      if (zw) { busy('Packing zip…'); download(zw.finish(), folder + '.zip'); where = 'the download ' + folder + '.zip'; }
+      endJob();
+      const box = $('xResult');
+      box.textContent = '';
+      box.append(el('p', { class: cancelled || failed.length ? 'warn' : '', text: 'Exported ' + done.length + ' textures to ' + where + '.' + (cancelled ? ' Cancelled before the end.' : '') }),
+        failed.length ? el('pre', { class: 'checklist', text: 'Not exported (' + failed.length + '):\n' + failed.join('\n') }) : null,
+        el('p', { class: 'muted', text: 'Next: upscale the PNG files into a new folder (keep the hash in the names), then Bulk › Import upscaled folder…. See HOW-TO-UPSCALE.txt.' }));
+      box.hidden = false;
+      toast('Exported ' + done.length + ' textures.');
+    } catch (er) { endJob(); toast('Export failed: ' + errText(er), true); }
+  }
+
+  const fileOf = (f, path) => ({ path, size: f.size,
+    head: async () => new Uint8Array(await f.slice(0, 64).arrayBuffer()), read: async () => new Uint8Array(await f.arrayBuffer()) });
+  async function walkFiles(dir, rel, out) {
+    for await (const [name, h] of dir.entries()) {
+      if (out.length > BU.LIMITS.maxZipEntries) throw new Error('more than ' + BU.LIMITS.maxZipEntries + ' files in this folder');
+      const r = rel ? rel + '/' + name : name;
+      if (h.kind === 'directory') await walkFiles(h, r, out);
+      else out.push(fileOf(await h.getFile(), r));
+    }
+    return out;
+  }
+  // Files picked one by one (PNG or zip) -> bulk file list.
+  async function filesFromList(list) {
+    const out = [];
+    for (const f of list) {
+      const rel = f.webkitRelativePath || f.name;
+      if (/\.zip$/i.test(f.name)) {
+        const zf = await BU.zipFiles(f);
+        for (const z of zf) out.push(Object.assign(z, { path: f.name + '/' + z.path }));
+      } else out.push(fileOf(f, rel));
+    }
+    return out;
+  }
+  function openImport() {
+    if (!needGame()) return;
+    const p = ST.Prefs.get('bulkImport', {});
+    if (p.alpha && BU.ALPHA_MODES.indexOf(p.alpha) >= 0) $('iAlpha').value = p.alpha;
+    if (p.from4 !== undefined) $('iFrom4').checked = p.from4;
+    $('iOverwrite').checked = false; // asked every time
+    $('iResult').hidden = true;
+    $('iResult').textContent = '';
+    $('importDlg').showModal();
+  }
+  async function pickImportFolder() {
+    if (!window.showDirectoryPicker) { $('iDirInput').click(); return; }
+    let h;
+    try { h = await window.showDirectoryPicker({ id: 'sbts-upscaled', mode: 'read' }); } catch (er) { if (er && er.name !== 'AbortError') $('iDirInput').click(); return; }
+    busy('Reading folder…');
+    let files;
+    try { files = await walkFiles(h, '', []); } catch (er) { busy(false); toast('Could not read the folder: ' + errText(er), true); return; }
+    busy(false);
+    await doImport(files, h.name);
+  }
+  async function doImport(files, label) {
+    const g = S.game, G0 = G();
+    const o = { alpha: $('iAlpha').value, from4: $('iFrom4').checked, overwrite: $('iOverwrite').checked };
+    ST.Prefs.set('bulkImport', { alpha: o.alpha, from4: o.from4 });
+    const signal = startJob('importDlg');
+    let R;
+    try {
+      busy('Matching ' + files.length + ' files…', 0);
+      const plan = await BU.planImport(files, G0.byHash, { overwrite: o.overwrite, from4: o.from4, has: (h, s) => hasVar(g, h, s), signal, yieldFn: tick,
+        onProgress: (d, t) => busy('Matching files… ' + d + ' / ' + t, d / Math.max(1, t)) });
+      R = await BU.runImport(plan, {
+        origRGBA: (e) => origRGBA(e, false),
+        put: async (hash, slot, r, job) => {
+          const old = S.vmeta[vk(g, hash, slot)];
+          await putVariant(g, hash, slot, r.rgba, r.w, r.h, { kind: 'mixed', derived: true, source: slot === job.slot ? 'bulk import' : 'bulk import, from 4×',
+            fmt: old ? old.fmt : 'auto', note: r.note ? 'Imported: ' + r.note + '.' : '' }, false);
+          S.sel[g].add(hash);
+        },
+      }, { alpha: o.alpha, signal, yieldFn: tick,
+        onProgress: (d, t) => busy('Importing ' + d + ' / ' + t + '…', d / Math.max(1, t)) });
+    } catch (er) {
+      endJob();
+      if (er && er.name === 'AbortError') toast('Cancelled.'); else toast('Import failed: ' + errText(er), true);
+      return;
+    }
+    saveSel(g);
+    endJob();
+    S.lastReport = R;
+    if (S.game === g) applyFilters();
+    const text = BU.reportText(R, 'Texture Studio ' + P.TOOL_VERSION + ' – import of ' + label + ' into ' + GAME_NAME[g]);
+    const box = $('iResult');
+    box.textContent = '';
+    box.append(el('p', { class: 'summary', id: 'iSummary', text: BU.summaryLine(R) }),
+      el('pre', { class: 'checklist report', text }),
+      el('p', { class: 'row' }, [el('button', { id: 'iSave', text: 'Save report…', onclick: () => download(new Blob([text], { type: 'text/plain' }), 'import-report-' + g + '.txt') })]));
+    box.hidden = false;
+    toast(BU.summaryLine(R) + '.');
+  }
+
+  function scaleOpts() {
+    return { scope: $('kScope').value, method: $('kMethod').value, x2: $('kX2').checked, x4: $('kX4').checked, crisp: $('kCrisp').checked, overwrite: $('kOverwrite').checked };
+  }
+  function scaleWork() {
+    const o = scaleOpts();
+    const slots = ['x2', 'x4'].filter((s) => o[s]);
+    const list = scopeEntries(o.scope).filter((e) => !e.cpu);
+    let todo = 0, kept = 0;
+    for (const e of list) for (const s of slots) { if (hasVar(S.game, e.hash, s) && !o.overwrite) kept++; else todo++; }
+    return { o, slots, list, todo, kept };
+  }
+  function updateScaleSummary() {
+    if (!G()) return;
+    const w = scaleWork();
+    const hud = w.o.crisp ? w.list.filter((e) => catOf(e) === 'font_hud').length : 0;
+    $('kSummary').textContent = w.list.length + ' textures, ' + w.todo + ' images to make' + (w.kept ? ' · ' + w.kept + ' existing images stay' : '') +
+      (hud ? ' · ' + hud + ' HUD & fonts with Keep text crisp' : '');
+    $('kGo').disabled = !w.todo;
+  }
+  function openScale() {
+    if (!needGame()) return;
+    const p = ST.Prefs.get('bulkScale', {});
+    if (p.method && SC.METHODS.indexOf(p.method) >= 0) $('kMethod').value = p.method;
+    if (p.crisp !== undefined) $('kCrisp').checked = p.crisp;
+    $('kOverwrite').checked = false;
+    $('kResult').hidden = true;
+    updateScaleSummary();
+    $('scaleDlg').showModal();
+  }
+  async function doScale() {
+    const w = scaleWork(), g = S.game;
+    ST.Prefs.set('bulkScale', { method: w.o.method, crisp: w.o.crisp });
+    const signal = startJob('scaleDlg');
+    let made = 0, failed = 0, n = 0;
+    try {
+      for (const e of w.list) {
+        if (signal.aborted) break;
+        const slots = w.slots.filter((s) => w.o.overwrite || !hasVar(g, e.hash, s));
+        if (!slots.length) continue;
+        busy('Scaling ' + (n + 1) + ' / ' + w.list.length + '…', n / w.list.length);
+        n++;
+        try {
+          const o = await origRGBA(e, false);
+          const m = BU.batchMethod(catOf(e), w.o.method, w.o.crisp);
+          for (const s of slots) {
+            const f = s === 'x2' ? 2 : 4;
+            const old = S.vmeta[vk(g, e.hash, s)];
+            await putVariant(g, e.hash, s, SC.upscale(o.data, o.w, o.h, f, m), o.w * f, o.h * f, { kind: 'mixed', derived: true, source: 'scaled: ' + m, fmt: old ? old.fmt : 'auto' }, false);
+            made++;
+            await tick();
+          }
+          S.sel[g].add(e.hash);
+        } catch (er) { failed++; }
+      }
+    } finally { saveSel(g); endJob(); }
+    if (S.game === g) applyFilters();
+    const msg = made + ' images made' + (failed ? ', ' + failed + ' textures could not be read' : '') + (signal.aborted ? ' (cancelled)' : '') + '.';
+    $('kResult').textContent = msg;
+    $('kResult').hidden = false;
+    updateScaleSummary();
+    toast(msg);
   }
 
   // ---------------------------------------------------------------- check packs / load pack
@@ -1191,6 +1447,30 @@
     $('cClose').addEventListener('click', () => $('checkDlg').close());
     $('btnLoadPack').addEventListener('click', () => $('loadPackInput').click());
     $('loadPackInput').addEventListener('change', (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) loadPack(f); });
+    // bulk: external upscalers
+    $('btnBulkExport').addEventListener('click', openExport);
+    $('btnBulkImport').addEventListener('click', openImport);
+    $('btnBulkScale').addEventListener('click', openScale);
+    for (const id of ['xScope', 'xByCat', 'xAlpha', 'xLocked', 'xMin']) $(id).addEventListener(id === 'xMin' ? 'input' : 'change', updateExportSummary);
+    $('xGo').addEventListener('click', doExport);
+    $('xClose').addEventListener('click', () => $('exportDlg').close());
+    $('iFolder').addEventListener('click', pickImportFolder);
+    $('iFiles').addEventListener('click', () => $('iFileInput').click());
+    $('iClose').addEventListener('click', () => $('importDlg').close());
+    for (const id of ['iDirInput', 'iFileInput']) {
+      $(id).addEventListener('change', async (ev) => {
+        const list = Array.from(ev.target.files);
+        ev.target.value = '';
+        if (!list.length) return;
+        let files;
+        try { files = await filesFromList(list); } catch (er) { toast('Could not read the files: ' + errText(er), true); return; }
+        const top = list[0].webkitRelativePath ? list[0].webkitRelativePath.split('/')[0] : (list.length === 1 ? list[0].name : list.length + ' files');
+        await doImport(files, top);
+      });
+    }
+    for (const id of ['kScope', 'kMethod', 'kX2', 'kX4', 'kCrisp', 'kOverwrite']) $(id).addEventListener('change', updateScaleSummary);
+    $('kGo').addEventListener('click', doScale);
+    $('kClose').addEventListener('click', () => $('scaleDlg').close());
     // notes, help, clear
     $('btnNotesExport').addEventListener('click', () => download(new Blob([ST.Notes.exportJson()], { type: 'application/json' }), 'texture-notes.json'));
     $('btnNotesImport').addEventListener('click', () => $('notesInput').click());

@@ -2,7 +2,8 @@
 // run-e2e.js - end-to-end test of the studio in a headless Chrome/Edge
 // (no window, no focus change). Drives the page only through the DevTools
 // protocol on the loopback interface: synthetic dump -> own images ->
-// build pack -> validation, for Steel Battalion and Line of Contact.
+// build pack -> validation, for Steel Battalion and Line of Contact; bulk
+// export -> test upscaler -> bulk import -> pack.
 //
 // usage: node tests/e2e/run-e2e.js <out-folder>
 //   CHROME=<path to chrome.exe or msedge.exe> to pick the browser.
@@ -390,6 +391,126 @@ async function main() {
     await until('SBTS.app.state.games.sb && SBTS.app.state.games.sb.origin === "image"', 'folder grid');
     const gotDir = JSON.parse(await ev('JSON.stringify(SBTS.app.state.games.sb.entries.map((e) => e.hash).sort())'));
     step('unpacked game folder: same IDs as the image', JSON.stringify(gotDir) === JSON.stringify(wantSb), { ids: gotDir.length });
+
+    // ---- bulk: export originals -> external upscaler (test stand-in) -> import -> pack
+    {
+      const BU = require('../../js/core/bulk.js');
+      const Z = require('../../js/core/zip.js');
+      const { upscaleFolder } = require('../fake-upscaler.js');
+      const bulkDir = path.join(OUT, 'bulk');
+      await ev('window.showDirectoryPicker = undefined');
+      await ev('document.getElementById("btnBulkExport").click()');
+      await until('document.getElementById("exportDlg").open', 'export dialog');
+      await ev('(() => { const s = document.getElementById("xScope"); s.value = "all"; s.dispatchEvent(new Event("change")); const a = document.getElementById("xAlpha"); if (!a.checked) a.click(); const c = document.getElementById("xByCat"); if (!c.checked) c.click(); })()');
+      const xs = await ev('document.getElementById("xSummary").textContent');
+      await ev('document.getElementById("xGo").click()');
+      const exZip = await waitDownload(/^sb-originals\.zip$/);
+      await until('!document.getElementById("xResult").hidden && document.getElementById("exportDlg").open', 'export result');
+      const xres = await ev('document.getElementById("xResult").textContent');
+      await ev('document.getElementById("xClose").click()');
+      const entriesSb = JSON.parse(await ev('JSON.stringify(SBTS.app.state.games.sb.entries.map((e) => ({ hash: e.hash, w: e.w, h: e.h, a: e.alphaKind })))'));
+      // unpack (only safe relative names) like a player would
+      const orig = path.join(bulkDir, 'originals');
+      const zr = await new Z.ZipReader(new Blob([fs.readFileSync(exZip)])).open();
+      let unsafe = 0;
+      for (const e of zr.entries) {
+        const rel = e.name.replace(/^sb-originals\//, '');
+        if (!BU.safeRel(rel)) { unsafe++; continue; }
+        const p = path.join(orig, ...rel.split('/'));
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, await zr.read(e.name, true));
+      }
+      const man = BU.parseManifest(fs.readFileSync(path.join(orig, 'manifest.json'), 'utf8'));
+      const how = fs.readFileSync(path.join(orig, 'HOW-TO-UPSCALE.txt'), 'utf8');
+      const withAlpha = entriesSb.filter((e) => e.a !== 'none');
+      let sizesOk = true;
+      for (const t of man.textures) {
+        const s = PNG.pngSize(new Uint8Array(fs.readFileSync(path.join(orig, ...t.file.split('/')))));
+        if (!s || s.w !== t.w || s.h !== t.h) sizesOk = false;
+      }
+      step('bulk export: one PNG per texture in original size, alpha masks, manifest + HOW-TO (zip without folder access)',
+        man.game === 'sb' && man.textures.length === entriesSb.length && sizesOk && unsafe === 0 &&
+        man.textures.filter((t) => t.alphaFile).length === withAlpha.length && /16-digit hash/.test(how) && /Exported \d+ textures/.test(xres),
+        { summary: xs, textures: man.textures.length, masks: withAlpha.length, files: zr.entries.length });
+      // the external upscaler: nearest x4, suffix "_x4_out", alpha dropped, one 3x, one other shape, one unknown file
+      const up = path.join(bulkDir, 'upscaled');
+      const wrote = await upscaleFolder(orig, up, { factor: 4, extras: true });
+      const firstHash = BU.matchName(wrote[0], new Set(entriesSb.map((e) => e.hash))).hashes[0];
+      const had = JSON.parse(await ev('JSON.stringify(Object.keys(SBTS.app.state.vmeta).filter((k) => k.startsWith("sb:")))'));
+      const hasX4 = new Set(had.filter((k) => k.endsWith(':x4')).map((k) => k.split(':')[1]));
+      const hasX2 = new Set(had.filter((k) => k.endsWith(':x2')).map((k) => k.split(':')[1]));
+      await ev('document.getElementById("btnBulkImport").click()');
+      await until('document.getElementById("importDlg").open', 'import dialog');
+      await ev('(() => { document.getElementById("iAlpha").value = "auto"; if (!document.getElementById("iFrom4").checked) document.getElementById("iFrom4").click(); })()');
+      await setFiles('#iDirInput', [up]);
+      await until('!document.getElementById("iResult").hidden && document.getElementById("importDlg").open', 'import report', 60000);
+      const rep = JSON.parse(await ev('JSON.stringify(Object.fromEntries(Object.entries(SBTS.app.state.lastReport).map(([k, v]) => [k, Array.isArray(v) ? v.length : v])))'));
+      const repText = await ev('document.querySelector("#iResult pre").textContent');
+      const isum = await ev('document.getElementById("iSummary").textContent');
+      const n = entriesSb.length, existing = entriesSb.filter((e) => hasX4.has(e.hash)).length;
+      const wantDerived = entriesSb.filter((e) => !hasX4.has(e.hash) && !hasX2.has(e.hash)).length;
+      step('bulk import: matched by hash despite suffixes, 3x resized, other shape refused, unknown file and existing slot reported',
+        rep.assigned === n - existing && rep.exists === existing && rep.wrongShape === 1 && rep.unknown === 1 &&
+        rep.resized === (hasX4.has(firstHash) ? 0 : 1) && rep.masks === withAlpha.length && rep.derived === wantDerived &&
+        rep.failed === 0 && rep.duplicates === 0 && /holiday-photo\.png/.test(repText) && /_crop\.png/.test(repText),
+        { report: rep, summary: isum });
+      const alphaBack = [];
+      for (const e of withAlpha) { const m = await vmeta('sb', e.hash, 'x4'); alphaBack.push(m ? m.alpha : 'missing'); }
+      const sel = JSON.parse(await ev('JSON.stringify(Array.from(SBTS.app.state.sel.sb))'));
+      step('bulk import: transparency back from the (upscaled) alpha masks, textures ticked in pack',
+        alphaBack.every((a) => a !== 'none' && a !== 'missing') && entriesSb.every((e) => sel.indexOf(e.hash) >= 0), { alpha: alphaBack });
+      await ev('document.getElementById("iSave").click()');
+      const repFile = await waitDownload(/^import-report-sb\.txt$/);
+      step('bulk import: report can be saved as text', /Imported \(\d+\)/.test(fs.readFileSync(repFile, 'utf8')));
+      await sleep(200);
+      await shot('shot_bulk_import.png');
+      await ev('document.getElementById("iClose").click()');
+      // batch sharp scale: chosen method, "Keep text crisp" for HUD & fonts, existing images only with "replace"
+      const fresh2 = entriesSb.filter((e) => !hasX4.has(e.hash) && !hasX2.has(e.hash)); // both slots from the import
+      const sh = fresh2[0].hash, sh2 = fresh2[1].hash;
+      await ev('SBTS.store.Notes.set("sb", "' + sh2 + '", { tags: [], note: "", category: "font_hud" }); localStorage.setItem("sbts.pref.catsOff", "[]")');
+      await ev('(() => { const f = document.getElementById("fSearch"); f.value = "' + sh + ' "; f.dispatchEvent(new Event("input")); })()');
+      await ev('document.getElementById("btnBulkScale").click()');
+      await until('document.getElementById("scaleDlg").open', 'scale dialog');
+      await ev('(() => { const k = document.getElementById("kScope"); k.value = "shown"; k.dispatchEvent(new Event("change")); document.getElementById("kMethod").value = "nearest"; document.getElementById("kMethod").dispatchEvent(new Event("change")); })()');
+      const kBefore = await ev('document.getElementById("kSummary").textContent + "|" + document.getElementById("kGo").disabled');
+      await ev('document.getElementById("kOverwrite").click()');
+      const kAfter = await ev('document.getElementById("kSummary").textContent');
+      await ev('document.getElementById("kGo").click()');
+      await until('!document.getElementById("kResult").hidden && document.getElementById("scaleDlg").open', 'scale result');
+      await ev('document.getElementById("kClose").click()');
+      await ev('(() => { const f = document.getElementById("fSearch"); f.value = "' + sh2 + '"; f.dispatchEvent(new Event("input")); })()');
+      await ev('document.getElementById("btnBulkScale").click()');
+      await until('document.getElementById("scaleDlg").open', 'scale dialog 2');
+      await ev('(() => { document.getElementById("kOverwrite").click(); const x = document.getElementById("kX4"); if (x.checked) x.click(); })()');
+      await ev('document.getElementById("kGo").click()');
+      await until('!document.getElementById("kResult").hidden && document.getElementById("scaleDlg").open', 'scale result 2');
+      await ev('document.getElementById("kClose").click()');
+      await ev('(() => { const f = document.getElementById("fSearch"); f.value = ""; f.dispatchEvent(new Event("input")); })()');
+      const s1 = await vmeta('sb', sh, 'x2'), s4 = await vmeta('sb', sh, 'x4'), s2 = await vmeta('sb', sh2, 'x2'), s24 = await vmeta('sb', sh2, 'x4');
+      step('sharp scale many: existing images stay unless "replace", HUD & fonts get Keep text crisp',
+        /^1 textures, 0 images to make/.test(kBefore) && /true$/.test(kBefore) && /2 images to make/.test(kAfter) &&
+        s1.source === 'scaled: nearest' && s4.source === 'scaled: nearest' && s2.source === 'scaled: crisp' && s24.source !== 'scaled: crisp',
+        { before: kBefore, after: kAfter, x2: s1.source, hud: s2.source, hud4: s24.source });
+      // pack from everything
+      await ev('document.getElementById("btnBuild").click()');
+      await until('document.getElementById("buildDlg").open', 'build dialog bulk');
+      await ev('(() => { const s = document.getElementById("bProject"); s.value = ""; s.dispatchEvent(new Event("change")); const sc = document.getElementById("bScope"); sc.value = "all"; sc.dispatchEvent(new Event("change")); })()');
+      await ev('(() => { const set = (id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event("input")); }; document.getElementById("bId").dataset.touched = ""; set("bName", "Bulk Upscaled"); set("bAuthor", "Tester"); })()');
+      const bsum = await ev('document.getElementById("bSummary").textContent');
+      await ev('document.getElementById("bGo").click()');
+      await until('!document.getElementById("bResult").hidden', 'build result bulk', 90000);
+      const bulkPack = await waitDownload(/^tester\.bulk-upscaled-1\.0\.0\.sbpack$/);
+      const vb = await ev('document.querySelector("#bResult .verdict").textContent');
+      const valB = await P.validatePack(new Blob([fs.readFileSync(bulkPack)]), { game: 'sb' });
+      const entB = valB.manifest ? valB.manifest.entries : [];
+      const no2 = entriesSb.filter((e) => hasX4.has(e.hash) && !hasX2.has(e.hash)).length; // kept 4x, no 2x file
+      step('pack from the bulk import: GREEN, every texture with 4x, 2x made from it',
+        vb === 'GREEN' && valB.verdict === 'green' && entB.length === n && entB.every((e) => e.variants.x4) && entB.filter((e) => e.variants.x2).length === n - no2,
+        { verdict: vb, node: valB.verdict, entries: entB.length, summary: bsum });
+      await ev('document.getElementById("bCancel").click()');
+      summary.packs.bulk = bulkPack;
+    }
 
     // Line of Contact image with an atlas: atlas + tiles, game from the program file
     const at = SI.atlasXpr();
