@@ -78,6 +78,23 @@ test('CLI chain: image -> bulk-export -> upscaler -> build-pack (green)', async 
     r = run('build-pack.js', [exp, up2, '--out', path.join(dir, 'out', 'clean.sbpack'), '--name', 'CLI Pack', '--author', 'Tester', '--version', '1.0.0', '--license', 'CC0-1.0']);
     assert.equal(r.status, 0, r.stderr + r.stdout);
     assert.match(r.stdout, /check: GREEN/);
+    const res3 = await P.validatePack(new Blob([fs.readFileSync(path.join(dir, 'out', 'clean.sbpack'))]), { game: 'sb' });
+    assert.ok(res3.manifest.entries.every((e) => e.kind === 'mixed'));
+    // --kind / --ai-list: AI hashes get kind ai, the rest --kind; a bad list is a usage error
+    const aiList = path.join(dir, 'ai.txt');
+    fs.writeFileSync(aiList, '# AI upscaled\n' + want[0] + '\n\n');
+    r = run('build-pack.js', [exp, up2, '--out', path.join(dir, 'out', 'kind.sbpack'), '--name', 'CLI Pack', '--author', 'Tester', '--version', '1.0.0', '--license', 'CC0-1.0',
+      '--kind', 'manual', '--ai-list', aiList]);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    const res4 = await P.validatePack(new Blob([fs.readFileSync(path.join(dir, 'out', 'kind.sbpack'))]), { game: 'sb' });
+    for (const e of res4.manifest.entries) assert.equal(e.kind, e.hash === want[0] ? 'ai' : 'manual', e.hash);
+    fs.writeFileSync(aiList, 'not-a-hash\n');
+    r = run('build-pack.js', [exp, up2, '--out', path.join(dir, 'out', 'kind2.sbpack'), '--name', 'CLI Pack', '--author', 'Tester', '--version', '1.0.0', '--license', 'CC0-1.0', '--ai-list', aiList]);
+    assert.equal(r.status, 64, r.stderr + r.stdout);
+    assert.match(r.stderr, /--ai-list line 1 is not a texture hash/);
+    r = run('build-pack.js', [exp, up2, '--out', path.join(dir, 'out', 'kind3.sbpack'), '--name', 'CLI Pack', '--author', 'Tester', '--version', '1.0.0', '--license', 'CC0-1.0', '--kind', 'robot']);
+    assert.equal(r.status, 64, r.stderr + r.stdout);
+    assert.ok(!fs.existsSync(path.join(dir, 'out', 'kind2.sbpack')) && !fs.existsSync(path.join(dir, 'out', 'kind3.sbpack')));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

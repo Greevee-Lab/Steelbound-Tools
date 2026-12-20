@@ -8,13 +8,18 @@
 //        --name "My Pack" --author Me --version 1.0.0 --license CC-BY-4.0
 //        [--id me.my-pack] [--description TEXT] [--format compressed|lossless]
 //        [--alpha auto|orig|image] [--no-from4] [--priority normal|fallback]
-//        [--report <report.txt>] [--overwrite]
+//        [--report <report.txt>] [--overwrite] [--kind ai|mixed|manual]
+//        [--ai-list <hashes.txt>]
 //        [--split-mb <MB> [--parts-state <parts.json>] [--pages URL1,URL2,...]]
 //
 //   --alpha     auto (default): original alpha when an image has none;
 //               orig: always the original alpha; image: keep the image's own
 //   --no-from4  do not make the 2x image from the 4x image
 //   --overwrite replace an existing --out / --report file
+//   --kind      how the images were made, written per texture (default mixed):
+//               ai = AI upscaler, mixed = AI and other methods, manual = by hand
+//   --ai-list   text file with one texture hash per line (# = comment): these
+//               textures get kind ai, all others --kind
 //   --split-mb  build the pack in parts of at most this size (1 MB = 1,000,000
 //               bytes, a reserve for README/LICENSE is kept): --out is then a
 //               folder that gets <id>.part<n>-<version>.sbpack per part
@@ -41,9 +46,26 @@ const C = require('./common.js');
 const PT = require('../js/core/parts.js');
 
 const USAGE = 'usage: node cli/build-pack.js <export-folder> <upscaled-folder> --out <pack.sbpack> --name NAME --author AUTHOR --version 1.0.0 --license LICENSE\n' +
-  '       [--id ID] [--description TEXT] [--format compressed|lossless] [--alpha auto|orig|image] [--no-from4] [--priority normal|fallback] [--report FILE] [--overwrite]\n' +
+  '       [--id ID] [--description TEXT] [--format compressed|lossless] [--alpha auto|orig|image] [--no-from4] [--priority normal|fallback] [--report FILE] [--overwrite] [--kind ai|mixed|manual] [--ai-list FILE]\n' +
   '       [--split-mb MB [--parts-state FILE.json] [--pages URL1,URL2,...]]   (with --split-mb, --out is a folder for the parts)';
 const STATE_MAX = 16 * 1048576;
+const AILIST_MAX = 4 * 1048576;
+const KINDS = ['ai', 'mixed', 'manual'];
+
+// --ai-list: one hash per line, empty lines and # comments ignored; any other line is an error
+function readAiList(file) {
+  const st = C.noLink(path.resolve(file), '--ai-list');
+  if (!st || !st.isFile() || st.size > AILIST_MAX) throw new Error('--ai-list is not a usable file');
+  const set = new Set();
+  const lines = fs.readFileSync(path.resolve(file), 'utf8').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (!l || l[0] === '#') continue;
+    if (!P.HASH_RE.test(l)) throw new Error('--ai-list line ' + (i + 1) + ' is not a texture hash');
+    set.add(l);
+  }
+  return set;
+}
 
 // --parts-state: {format: "sbts-parts", id, version, limitMb, assign: {hash: n}, list: [...]} or null
 function readState(file, id) {
@@ -64,13 +86,19 @@ function readState(file, id) {
 async function main(argv) {
   let a;
   try {
-    a = C.parseArgs(argv, ['--out', '--name', '--author', '--version', '--license', '--id', '--description', '--format', '--alpha', '--priority', '--report', '--split-mb', '--parts-state', '--pages'], ['--no-from4', '--overwrite']);
+    a = C.parseArgs(argv, ['--out', '--name', '--author', '--version', '--license', '--id', '--description', '--format', '--alpha', '--priority', '--report', '--split-mb', '--parts-state', '--pages', '--kind', '--ai-list'], ['--no-from4', '--overwrite']);
   } catch (e) { console.error(e.message + '\n' + USAGE); return 64; }
   if (a.pos.length !== 2 || !a.out) { console.error(USAGE); return 64; }
   const fmt = a.format || 'compressed', alpha = a.alpha || 'auto', prio = a.priority || 'normal';
   if (['compressed', 'lossless'].indexOf(fmt) < 0) { console.error('--format must be compressed or lossless'); return 64; }
   if (BU.ALPHA_MODES.indexOf(alpha) < 0) { console.error('--alpha must be auto, orig or image'); return 64; }
   if (['normal', 'fallback'].indexOf(prio) < 0) { console.error('--priority must be normal or fallback'); return 64; }
+  const kind = a.kind || 'mixed';
+  if (KINDS.indexOf(kind) < 0) { console.error('--kind must be ai, mixed or manual'); return 64; }
+  let aiSet = null;
+  if (a['ai-list'] !== undefined) {
+    try { aiSet = readAiList(a['ai-list']); } catch (e) { console.error(e.message); return 64; }
+  }
   const split = a['split-mb'] !== undefined;
   if (split) {
     if (!(Number(a['split-mb']) >= PT.MIN_LIMIT_MB)) { console.error('--split-mb must be a number of at least ' + PT.MIN_LIMIT_MB); return 64; }
@@ -148,7 +176,7 @@ async function main(argv) {
         } });
       }
     }
-    items.push({ hash, category: e.category === 'cpu' ? 'unknown' : e.category, kind: 'mixed', priority: prio, orig: { w: e.w, h: e.h, fmt: e.fmt || undefined }, variants });
+    items.push({ hash, category: e.category === 'cpu' ? 'unknown' : e.category, kind: aiSet && aiSet.has(hash) ? 'ai' : kind, priority: prio, orig: { w: e.w, h: e.h, fmt: e.fmt || undefined }, variants });
   }
   const head = 'Texture Studio ' + P.TOOL_VERSION + ' - ' + path.basename(path.resolve(upDir)) + ' -> ' + path.basename(a.out);
   if (!items.length) {

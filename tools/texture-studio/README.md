@@ -604,8 +604,10 @@ when the output folder already holds files of an earlier export (replace
 them with `--overwrite`) or when no texture is left to export (exit 1).
 `build-pack.js` takes `--id`, `--description`, `--format
 compressed|lossless`, `--alpha auto|orig|image`, `--no-from4`, `--priority
-normal|fallback`, `--report <file>` and `--overwrite` (replace an existing
-`--out` / `--report` file); it prints the import report and the pack check
+normal|fallback`, `--report <file>`, `--overwrite` (replace an existing
+`--out` / `--report` file), `--kind ai|mixed|manual` (how the images were
+made, default `mixed`) and `--ai-list <file>` (one texture hash per line:
+these textures are marked `ai`, the rest `--kind`); it prints the import report and the pack check
 and exits with 0 (green, every matched file used), 1 (yellow, or files were
 refused or failed – see the report) or 2 (red or nothing built; no pack is
 written). Both write only into the output you name, never through links
